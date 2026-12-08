@@ -74,18 +74,16 @@ class Mesh(MeshField):
         assert self.elements[0].ndim == value.elements[0].ndim, 'Feilds must share the same dimensionality of basis components'
         self.fields[key] = value
 
-    def refine(self, refinement_factor: Optional[int] = None, by_xi_refinement: Optional[tuple[np.ndarray]] = None, clean_nodes=True, preserve_fixed_params=True, reorder_nodes=True):
+    def refine(self, refinement_factor: Optional[int] = None, by_xi_refinement: Optional[tuple[np.ndarray]] = None, preserve_fixed_params=True, reorder_nodes=True):
         """Refine the primary geometry *and* all secondary fields simultaneously.
 
         Calls :meth:`MeshField.refine` on the coordinate mesh and on every
         field in :attr:`fields`.
 
         :param refinement_factor:
-            Uniform refinement multiplier (≥ 2).
+            Number of sub-elements per direction.
         :param by_xi_refinement:
             Per-direction xi breakpoint arrays.
-        :param clean_nodes:
-            Remove unreferenced nodes after refinement.
         :param preserve_fixed_params:
             Carry each node's :attr:`MeshNode.fixed_params` across to the
             coincident nodes of the refined geometry, and of every field.
@@ -95,11 +93,9 @@ class Mesh(MeshField):
             ordered from its own topology, so a field and the geometry stay
             consistent without sharing a node numbering.
         """
-        super().refine(refinement_factor, by_xi_refinement, clean_nodes, preserve_fixed_params,
-                       reorder_nodes)
+        super().refine(refinement_factor, by_xi_refinement, preserve_fixed_params, reorder_nodes)
         for field in self.fields.values():
-            field.refine(refinement_factor, by_xi_refinement, clean_nodes, preserve_fixed_params,
-                         reorder_nodes)
+            field.refine(refinement_factor, by_xi_refinement, preserve_fixed_params, reorder_nodes)
 
     def refine_elements(self, element_ids) -> np.ndarray:
         """Refine the chosen elements of the geometry *and* of every secondary field.
@@ -237,21 +233,12 @@ class Mesh(MeshField):
         if new_basis is None:
             new_basis = self.elements[0].basis_functions
 
-
-        #only the topology and basis of the rebase are kept -- every node is
-        #replaced below -- and the result must be a plain MeshField: a Mesh
-        #carries a `fields` dict of its own, and storing one inside this mesh's
-        #`fields` would make the mesh a member of itself.
         rebased = self.rebase(new_basis, preserve_fixed_params=False)
         new_field = MeshField(nodes=rebased.nodes, elements=rebased.elements)
         new_field.fdim = field_dimension
         used_fields = new_field.elements[0].used_node_fields
 
         for idn, node in enumerate(new_field.nodes):
-            #np.zeros, not [0] * field_dimension: MeshNode does np.asarray(loc),
-            #so an int list seeds an integer parameter array.  A lagrange basis
-            #has no derivative dofs to promote it back to float, and every
-            #parameter written to the field afterwards is then truncated.
             new_field.nodes[idn] = MeshNode(loc=np.zeros(field_dimension), **{uf:np.zeros(field_dimension) for uf in used_fields})
 
 
@@ -265,8 +252,6 @@ class Mesh(MeshField):
         new_field.generate_mesh()
 
         if field_params is not None:
-            #written through the nodes: generate_mesh rebuilds the parameter
-            #arrays from them, so assigning the arrays directly would be undone
             field_params = np.asarray(field_params).ravel()
             if field_params.shape[0] != total_vals:
                 raise ValueError(

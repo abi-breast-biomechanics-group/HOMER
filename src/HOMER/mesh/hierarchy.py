@@ -1,8 +1,8 @@
 """
 hierarchy.py - truncated hierarchical (THB) spaces over locally refined elements.
 
-At it's base, a mesh is a lattice of values. This lattice can be locally refined.
-This is 
+At its base, a mesh is a lattice of elements, and that lattice can be refined
+locally.
 
 A locally refined mesh is a set of leaf elements, each a cell of some level of
 the lattice the mesh was refined from (:attr:`MeshElement.box`).  Level *k* has
@@ -17,7 +17,7 @@ region refined to each level, Omega^k, and with it the THB space:
 
 The active functions sum to one (for Hermite, the value functions do), are
 linearly independent, and span a space containing every coarser one.  Restricted
-to a leaf, each is a combination of the leaf's own slots, which is the leaf's
+to a leaf, each is a combination of the leaf's own local DOFs, which is the leaf's
 parameter map: :meth:`Hierarchy.extraction` computes it.
 
 For a nodal basis a truncated coarse function is the fine nodal function where
@@ -38,37 +38,48 @@ import numpy as np
 from HOMER.basis_definitions import BasisGroup
 from HOMER.mesh.element_eval import make_weight_eval
 
-MAX_DENOMINATOR = 10**6
+MAX_XI_DENOMINATOR = 10**6
+
+
+def rational(value) -> Fraction:
+    """*value* as the nearest fraction with denominator at most :data:`MAX_XI_DENOMINATOR`."""
+    return Fraction(float(value)).limit_denominator(MAX_XI_DENOMINATOR)
 
 
 def _snap(values: np.ndarray) -> np.ndarray:
     """Snap to the small rationals a basis evaluated at rational points gives."""
     values = np.where(np.abs(values) < 1e-12, 0.0, values)
     nonzero = values != 0
-    values[nonzero] = [float(Fraction(v).limit_denominator(MAX_DENOMINATOR)) for v in values[nonzero]]
+    values[nonzero] = [float(rational(v)) for v in values[nonzero]]
     return values
 
 
-@functools.lru_cache
-def prolongation(bases: BasisGroup, bp_inds: tuple, offset: tuple) -> np.ndarray:
-    """``(n_slots, n_slots)``: a child's slot coefficients from its parent's.
+def half(offset: tuple) -> tuple:
+    """``(origin, width)`` of the half of an element at *offset*, one 0 or 1 per direction."""
+    return tuple(Fraction(o, 2) for o in offset), (Fraction(1, 2),) * len(offset)
 
-    The child is the half of the parent at *offset*, one 0 or 1 per direction.
+
+@functools.lru_cache
+def prolongation(bases: BasisGroup, bp_inds: tuple, origin: tuple, width: tuple) -> np.ndarray:
+    """``(n_local_dofs, n_local_dofs)``: a child's local DOF coefficients from its parent's.
+
+    The child spans ``origin + xi * width`` of its parent, per direction.
     Found by collocation -- the child's basis solved against the parent's at
     the same points -- which is exact for any basis whose refined space holds
     the coarse one, and needs nothing from the basis but its functions.
 
-    :raises ValueError: If the basis is not nested under halving.
+    :raises ValueError: If the basis is not nested under this subdivision.
     """
     evaluate = make_weight_eval(bases, bp_inds)
     grid = [np.linspace(0.05, 0.95, len(b.weights) + 2) for b in bases]
     xi = np.stack(np.meshgrid(*grid, indexing='ij'), -1).reshape(-1, len(bases))
     with jax.enable_x64(True):
         child = np.asarray(evaluate(jnp.asarray(xi))).T
-        parent = np.asarray(evaluate(jnp.asarray((np.asarray(offset) + xi) / 2))).T
+        parent = np.asarray(evaluate(jnp.asarray(np.asarray(origin, dtype=float)
+                                                 + xi * np.asarray(width, dtype=float)))).T
     rows, *_ = np.linalg.lstsq(child, parent, rcond=None)
     if np.abs(child @ rows - parent).max() > 1e-9:
-        raise ValueError(f"{bases!r} is not nested under halving, so it cannot be refined locally")
+        raise ValueError(f"{bases!r} is not nested under this subdivision, so it cannot be refined exactly")
     return _snap(rows)
 
 
@@ -82,25 +93,22 @@ class Hierarchy:
     """
 
     def __init__(self, element, leaves, widths):
-        self.element = element
         self.bases = element.basis_functions
         self.bp_inds = tuple(map(tuple, element.BasisProductInds))
         self.orders = element.derivative_orders
-        self.fields = element.slot_fields
+        self.fields = element.local_dof_fields
         self.widths = widths
-        self.locs = [[Fraction(float(x)).limit_denominator(MAX_DENOMINATOR) for x in b.node_locs]
-                     for b in self.bases]
+        self.locs = [[rational(x) for x in b.node_locs] for b in self.bases]
         shape = [len(b.node_locs) for b in self.bases]
         lattice = [np.unravel_index(j, shape, order='F') for j in range(element.num_nodes)]
-        #slot s sits at this offset into its cell, and is this field there
-        self.slot_offset = [tuple(self.locs[d][i] for d, i in enumerate(lattice[s // len(self.fields)]))
-                            for s in range(len(element.slots))]
-        self.slot_field = [self.fields[s % len(self.fields)] for s in range(len(element.slots))]
+        #local DOF s sits at this offset into its cell, and is this field there
+        self.local_dof_offset = [tuple(self.locs[d][i] for d, i in enumerate(lattice[s // len(self.fields)]))
+                                 for s in range(len(element.local_dofs))]
+        self.local_dof_field = [self.fields[s % len(self.fields)] for s in range(len(element.local_dofs))]
 
-        self._seen = {}
-        self.leaves = [self.cell(box) for box in leaves]
+        self._support = functools.cache(self._support)
         self.omega = {}
-        for c, level, index in self.leaves:
+        for c, level, index in map(self.cell, leaves):
             for k in range(level + 1):
                 self.omega.setdefault(k, set()).add((c, tuple(i >> (level - k) for i in index)))
         self.roots = self.omega[0]
@@ -120,46 +128,46 @@ class Hierarchy:
         cells = {(c, tuple(int(i) for i in idx)) for idx in itertools.product(*per_direction)}
         return {cell for cell in cells if (cell[0], tuple(i >> level for i in cell[1])) in self.roots}
 
-    def _inside(self, c, level, position, deeper: bool) -> bool:
-        key = (c, level, position, deeper)
-        if key not in self._seen:
-            region = (self.deeper if deeper else self.omega).get(level, set())
-            self._seen[key] = self._support(c, level, position) <= region
-        return self._seen[key]
+    def _in_region(self, c, level, position) -> bool:
+        """Whether the function's support lies in Omega^level."""
+        return self._support(c, level, position) <= self.omega.get(level, set())
+
+    def _in_refined(self, c, level, position) -> bool:
+        """Whether the function's support lies in the part of Omega^level refined further."""
+        return self._support(c, level, position) <= self.deeper.get(level, set())
 
     def active(self, c, level, position) -> bool:
-        return (self._inside(c, level, position, False)
-                and not self._inside(c, level, position, True))
+        return self._in_region(c, level, position) and not self._in_refined(c, level, position)
 
     def _scale(self, c, level, index, s) -> float:
         root = tuple(i >> level for i in index)
         return float(np.prod(np.where(self.orders[s], self.widths[(c, root)] / 2 ** level, 1.0)))
 
     def extraction(self, leaf) -> tuple[np.ndarray, list]:
-        """``(table, functions)``: the leaf's slots as combinations of THB functions.
+        """``(table, functions)``: the leaf's local DOFs as combinations of THB functions.
 
         ``table[s, t]`` is the weight of function ``functions[t]`` --
-        ``((component, level, position), field)`` -- in slot *s*.  Built down
+        ``((component, level, position), field)`` -- in local DOF *s*.  Built down
         the leaf's ancestors: at each level the coarser functions are carried
         into the child, the ones whose support lies in that level's refined
         region are truncated away, and the level's own active functions join.
         """
         c, level, index = leaf
-        table = np.zeros((len(self.slot_offset), 0))
+        table = np.zeros((len(self.local_dof_offset), 0))
         functions = []
         for k in range(level + 1):
             here = tuple(i >> (level - k) for i in index)
-            keys = [tuple(Fraction(i) + x for i, x in zip(here, offset)) for offset in self.slot_offset]
+            keys = [tuple(Fraction(i) + x for i, x in zip(here, offset)) for offset in self.local_dof_offset]
             if k:
                 offset = tuple(i & 1 for i in here)
-                table = prolongation(self.bases, self.bp_inds, offset) @ table
-                truncated = [self._inside(c, k, key, False) for key in keys]
+                table = prolongation(self.bases, self.bp_inds, *half(offset)) @ table
+                truncated = [self._in_region(c, k, key) for key in keys]
                 table[truncated] = 0.0
             joining = [s for s, key in enumerate(keys) if self.active(c, k, key)]
             column = np.zeros((len(keys), len(joining)))
             column[joining, range(len(joining))] = [self._scale(c, k, here, s) for s in joining]
             table = np.hstack([table, column])
-            functions += [((c, k, keys[s]), self.slot_field[s]) for s in joining]
+            functions += [((c, k, keys[s]), self.local_dof_field[s]) for s in joining]
 
         keep = np.abs(table).max(0) > 1e-12
         return table[:, keep], [f for f, kept in zip(functions, keep) if kept]

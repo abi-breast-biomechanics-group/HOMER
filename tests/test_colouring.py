@@ -119,7 +119,7 @@ def test_a_rank_and_its_colour_name_one_parameter(coloured_mesh):
     for parameter, colour in colours.items():
         assert members[colour, rank[parameter]] == parameter
 
-    #every padded slot stays -1, and every real one is claimed exactly once
+    #every padded entry stays -1, and every real one is claimed exactly once
     claimed = members[members >= 0]
     assert sorted(claimed.tolist()) == list(range(len(colours)))
 

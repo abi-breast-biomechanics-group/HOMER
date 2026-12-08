@@ -33,7 +33,7 @@ from HOMER.mesh.mesh import Mesh
 from HOMER.mesh.element_eval import (make_eval, make_deriv_eval, make_weight_eval,
                                      quadrature_order, GAUSS)
 from HOMER.mesh.parameters import column_equilibrated_lstsq, sparse_equilibrated_lstsq
-from HOMER.mesh.refinement import MAX_XI_DENOMINATOR
+from HOMER.mesh.hierarchy import MAX_XI_DENOMINATOR
 from HOMER.mesh.reordering import (reorder_nodes, node_permutation, apply_node_permutation,
                                    preserving_permutation, element_lattice_coords,
                                    resolve_strategy, DEFAULT_NODE_ORDERING, STRATEGIES)

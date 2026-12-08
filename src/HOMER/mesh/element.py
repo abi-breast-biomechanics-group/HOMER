@@ -55,16 +55,16 @@ class MeshElement:
         :attr:`param_map` it is the basis node lattice, direction 0 fastest.
     :ivar param_map: dict | None
         The general linear map from the element's parameters to its nodes'
-        parameters.  An element parameter -- a *slot* -- is a ``(j, field)``
-        pair: lattice position *j* and a field of :attr:`slot_fields`.  Each
-        slot maps to a list of ``(k, field, weight)`` terms, and takes the
+        parameters.  An element parameter -- a *local DOF* -- is a ``(j, field)``
+        pair: lattice position *j* and a field of :attr:`local_dof_fields`.  Each
+        local DOF maps to a list of ``(k, field, weight)`` terms, and takes the
         weighted sum of those fields of the nodes at pool positions *k*.  A
         weight scales every component of the field alike.  ``None`` is the
-        identity, ``(j, field) -> [(j, field, 1.0)]``; otherwise every slot
+        identity, ``(j, field) -> [(j, field, 1.0)]``; otherwise every local DOF
         must be given.
-    :ivar slot_fields: list[str]
+    :ivar local_dof_fields: list[str]
         ``'loc'`` followed by :attr:`used_node_fields`, the fields a lattice
-        position holds a slot for.
+        position holds a local DOF for.
     :ivar box: tuple | None
         ``(component, origin, size)``, where the element sits in the lattice of
         the mesh it was locally refined from: the connected component, the
@@ -108,7 +108,7 @@ class MeshElement:
 
         :raises ValueError: If neither *node_indexes* nor *node_ids* is provided, or if
             both are provided, or if *param_map* does not give exactly the
-            element's slots.
+            element's local DOFs.
         """
         if node_ids is None and node_indexes is None:
             raise ValueError("An element must be associated with a list of nodes, either by index or node id")
@@ -131,30 +131,30 @@ class MeshElement:
         self.BasisProductInds = self._calc_basis_product_inds() if BP_inds is None else BP_inds
         self.id = id
         self.num_nodes = int(np.prod([len(b.node_locs) for b in self.basis_functions]))
-        self.slot_fields = ['loc'] + list(self.used_node_fields)
+        self.local_dof_fields = ['loc'] + list(self.used_node_fields)
 
-        if param_map is not None and set(param_map) != set(self.slots):
-            raise ValueError("A param_map gives terms for every slot of the element and no "
-                             f"others; expected the slots {self.slots}")
+        if param_map is not None and set(param_map) != set(self.local_dofs):
+            raise ValueError("A param_map gives terms for every local DOF of the element and no "
+                             f"others; expected the local DOFs {self.local_dofs}")
         self.param_map = param_map
         self.box = box
 
     @property
-    def slots(self) -> list[tuple[int, str]]:
-        """Every ``(j, field)`` slot, in the order the evaluators take parameters."""
-        return [(j, f) for j in range(self.num_nodes) for f in self.slot_fields]
+    def local_dofs(self) -> list[tuple[int, str]]:
+        """Every ``(j, field)`` local DOF, in the order the evaluators take parameters."""
+        return [(j, f) for j in range(self.num_nodes) for f in self.local_dof_fields]
 
-    def terms(self, slot: tuple[int, str]) -> list[tuple[int, str, float]]:
-        """The ``(k, field, weight)`` terms *slot* is the weighted sum of."""
+    def terms(self, local_dof: tuple[int, str]) -> list[tuple[int, str, float]]:
+        """The ``(k, field, weight)`` terms *local_dof* is the weighted sum of."""
         if self.param_map is None:
-            return [(slot[0], slot[1], 1.0)]
-        return self.param_map[slot]
+            return [(local_dof[0], local_dof[1], 1.0)]
+        return self.param_map[local_dof]
 
     @property
     def derivative_orders(self) -> np.ndarray:
-        """``(n_slots, ndim)``, 1 where a slot is a derivative along that direction.
+        """``(n_local_dofs, ndim)``, 1 where a local DOF is a derivative along that direction.
 
-        Read off the 1-D weight each slot takes in each direction, so it holds for
+        Read off the 1-D weight each local DOF takes in each direction, so it holds for
         any mix of bases without decoding field names.
         """
         return np.array([[b.weights[i].startswith('d') for b, i in zip(self.basis_functions, inds)]

@@ -18,13 +18,13 @@ def assemble_param_maps(self) -> None:
     """Assemble the elements' parameter maps into the field's arrays.
 
     The parameter vector is a sequence of *DOFs*, one per node field, each
-    :attr:`fdim` entries long.  Every element slot is a weighted sum of DOFs
+    :attr:`fdim` entries long.  Every local DOF of an element is a weighted sum of DOFs
     (:attr:`MeshElement.param_map`), padded to the longest such sum in the
     mesh with zero-weight terms on DOF 0, which is what lets the evaluators
     apply every element's map as one gather:
 
-    * ``ele_map`` -- ``(n_elements, n_slots, K)`` DOF indices,
-    * ``ele_weights`` -- ``(n_elements, n_slots, K)`` their weights,
+    * ``ele_map`` -- ``(n_elements, n_local_dofs, K)`` DOF indices,
+    * ``ele_weights`` -- ``(n_elements, n_local_dofs, K)`` their weights,
     * ``dof_node`` -- ``(n_dofs,)`` the node each DOF belongs to.
 
     :raises ValueError:
@@ -46,8 +46,8 @@ def assemble_param_maps(self) -> None:
         pool = (element.nodes if element.used_index
                 else [self.node_id_to_ind[n] for n in element.nodes])
         try:
-            rows.append([[(node_dofs[pool[k]][f], w) for k, f, w in element.terms(slot)]
-                         for slot in element.slots])
+            rows.append([[(node_dofs[pool[k]][f], w) for k, f, w in element.terms(local_dof)]
+                         for local_dof in element.local_dofs])
         except KeyError as missing:
             raise ValueError(f"Element {ide} draws on a field its node does not have: "
                              f"it did not have the required field {missing}") from None
@@ -57,9 +57,9 @@ def assemble_param_maps(self) -> None:
     self.ele_map = np.zeros(shape, dtype=int)
     self.ele_weights = np.zeros(shape)
     for ide, row in enumerate(rows):
-        for slot, terms in enumerate(row):
+        for local_dof, terms in enumerate(row):
             if terms:
-                self.ele_map[ide, slot, :len(terms)], self.ele_weights[ide, slot, :len(terms)] = zip(*terms)
+                self.ele_map[ide, local_dof, :len(terms)], self.ele_weights[ide, local_dof, :len(terms)] = zip(*terms)
 
 
 def get_element_params(self, ele_num: int) -> np.ndarray:
@@ -70,8 +70,8 @@ def get_element_params(self, ele_num: int) -> np.ndarray:
         Index of the element.
 
     :returns:
-        The element's parameters drawn from :attr:`true_param_array`, slot
-        by slot, each slot's components together.
+        The element's parameters drawn from :attr:`true_param_array`, local DOF
+        by local DOF, each local DOF's components together.
     """
     dofs = np.asarray(self.true_param_array).reshape(-1, self.fdim)
     return (dofs[self.ele_map[ele_num]] * self.ele_weights[ele_num][..., None]).sum(-2).ravel()
@@ -160,7 +160,7 @@ def get_xi_weight_blocks(self, eles, xis):
 
     :returns:
         tuple
-            ``(weights, columns)``, both ``(n_pts, n_slots * K)``.
+            ``(weights, columns)``, both ``(n_pts, n_local_dofs * K)``.
             ``weights[i, k]`` belongs at column ``columns[i, k]`` of row *i*:
             a basis weight times the map weight carrying it to that DOF.
             Repeats within a row are summed, as the dense form's scatter-add

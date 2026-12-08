@@ -90,10 +90,10 @@ class MeshField:
         Boolean mask selecting optimisable parameters from
         *true_param_array*.
     :ivar ele_map: numpy.ndarray
-        ``(n_elements, n_slots, K)`` DOF indices: each element slot is the
+        ``(n_elements, n_local_dofs, K)`` DOF indices: each local DOF of an element is the
         weighted sum of up to *K* DOFs, see :meth:`assemble_param_maps`.
     :ivar ele_weights: numpy.ndarray
-        ``(n_elements, n_slots, K)`` the weights of those sums.
+        ``(n_elements, n_local_dofs, K)`` the weights of those sums.
     :ivar dof_node: numpy.ndarray
         ``(n_dofs,)`` the node each DOF belongs to.
     """
@@ -190,9 +190,6 @@ class MeshField:
             self.generate_mesh()
     
         
-    ################################## MAIN FUNCTIONS
-    ################################## CONVENIENCE
-    ################################## MORPHIC INTERFACE COMPATIBILITY
     def generate_mesh(self) -> None:
         """
         Builds the mesh representation on call.
@@ -207,13 +204,8 @@ class MeshField:
         self.true_param_array = np.concatenate([np.concatenate([node.loc] + [d.flatten() for d in node.values()]) for node in self.nodes]).copy()
         self.optimisable_param_bool = np.concatenate([node.get_optimisability_arr() for node in self.nodes], axis=0).astype(bool)
         self.optimisable_param_array = self.true_param_array[self.optimisable_param_bool]
-        #the same selection as positions rather than flags: a boolean index has
-        #a result shape that depends on its contents, so it can never be a
-        #traced argument, while positions can
         self.optimisable_param_indices = np.flatnonzero(self.optimisable_param_bool)
 
-
-        ########## build the lookup from the input values.
         self.node_id_to_ind = {}
         self.element_id_to_ind = {}
 
@@ -523,12 +515,6 @@ class MeshField:
         self.generate_weight_matrix_T = jax.vmap(lambda xu:self.generate_weight_matrix(jnp.atleast_2d(xu)))
 
 
-
-    ################################# useful utils.
-
-    ################################# FASTFITTING
-
-    ################################# REFINEMENT
     def save(self, loc: PathLike):
         """
         Saves the field to a .json formated file in the given location

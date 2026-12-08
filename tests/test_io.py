@@ -145,7 +145,7 @@ def test_an_element_referencing_nodes_by_id_reloads_the_same_way(tmp_path):
 def test_a_param_map_survives_a_round_trip(tmp_path):
     mesh = hermite_cube()
     element = mesh.elements[0]
-    element.param_map = {(j, f): [(j, f, 0.5 if f == 'dw' else 1.0)] for j, f in element.slots}
+    element.param_map = {(j, f): [(j, f, 0.5 if f == 'dw' else 1.0)] for j, f in element.local_dofs}
     mesh.generate_mesh()
     xis = np.random.default_rng(0).random((10, 3))
 

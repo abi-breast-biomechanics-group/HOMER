@@ -88,7 +88,7 @@ Notable changes to HOMER.
   and its result is unchanged.
 - `MeshElement.scale_factors` and `MeshField.ele_scales` are removed; a scale
   factor is a term of `param_map`.  `ele_map` holds DOF indices,
-  `(n_elements, n_slots, K)`, rather than parameter indices.
+  `(n_elements, n_local_dofs, K)`, rather than parameter indices.
 - Evaluation applies every element's map once and then gathers, which is
   faster than the per-point gather it replaces (0.40 to 0.30 s per 5M points
   in `bench_evaluation.py`).

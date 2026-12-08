@@ -20,13 +20,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from HOMER import Mesh
+from HOMER import Mesh, MeshElement, MeshNode
 from HOMER.basis_definitions import B3, H3, L1, L2, L3
 from HOMER.geometry import basic_surface, cube
 from HOMER.examples import hermite_cube
 from HOMER.jacobian_evaluator import make_jac_for_mesh_func
 
-from _helpers import EXACT, arr
+from _helpers import EXACT, apex_cone, arr, axis_nodes
 
 
 def block(basis):
@@ -91,6 +91,55 @@ def test_the_children_reproduce_their_parents(case):
     origins, sizes = boxes(mesh)
     points = origins[eles] + xis * sizes[eles, None]
 
+    np.testing.assert_allclose(arr(mesh.evaluate_embeddings_ele_xi_pair(eles, xis)),
+                               arr(original.evaluate_embeddings_ele_xi_pair(*locate(original, points))),
+                               atol=EXACT)
+
+
+def test_the_children_reproduce_a_parent_drawn_through_a_param_map():
+    """One node drawn differently at several corners, as an apex's rotated derivatives are."""
+    def build():
+        locs = [[0, 0, 1], [0, 0, 0], [0, 1, 1], [0, 1, 0], [1, 0, 1], [1, 0, 0]]
+        tangents = [[2, -.5, .5], [0, 0, 0], [0, 0, 0], [2, .5, -.5], [1, -.5, .5], [1, -.5, -.5]]
+        zero = np.zeros(3)
+        nodes = [MeshNode(loc=np.array(l, dtype=float), du=zero, dv=np.array([.3, .2, .1]),
+                          dw=np.array(t, dtype=float), dudv=zero, dudw=zero, dvdw=zero, dudvdw=zero)
+                 for l, t in zip(locs, tangents)]
+        element = MeshElement(node_indexes=[0, 1, 2, 3, 5, 5, 5, 5], basis_functions=(H3,) * 3)
+        param_map = {(j, f): [(j, f, 1.0)] for j, f in element.local_dofs}
+        for j, a in zip(range(4, 8), [1.0, 0.5, -0.5, 2.0]):
+            param_map[(j, 'dw')] = [(j, 'dw', 1.0), (j, 'dv', a)]
+        element.param_map = param_map
+        return Mesh(nodes=nodes, elements=element)
+
+    original = build()
+    original.refine_elements([])
+    mesh = build()
+    mesh.refine_elements([0])
+    rng = np.random.default_rng(0)
+    eles, xis = rng.integers(len(mesh.elements), size=300), rng.random((300, mesh.ndim))
+
+    origins, sizes = boxes(mesh)
+    points = origins[eles] + xis * sizes[eles, None]
+
+    np.testing.assert_allclose(arr(mesh.evaluate_embeddings_ele_xi_pair(eles, xis)),
+                               arr(original.evaluate_embeddings_ele_xi_pair(*locate(original, points))),
+                               atol=EXACT)
+
+
+@pytest.mark.parametrize("chosen", [[0], [0, 1], [0, 1, 2, 3]])
+def test_refining_at_an_apex_keeps_one_node_at_each_point_of_its_axis(chosen):
+    original = apex_cone()
+    original.refine_elements([])
+    mesh = apex_cone()
+    mesh.refine_elements(chosen)
+
+    assert set(axis_nodes(mesh).values()) == {1}
+    assert len(axis_nodes(mesh)) == 5
+    rng = np.random.default_rng(0)
+    eles, xis = rng.integers(len(mesh.elements), size=300), rng.random((300, mesh.ndim))
+    origins, sizes = boxes(mesh)
+    points = origins[eles] + xis * sizes[eles, None]
     np.testing.assert_allclose(arr(mesh.evaluate_embeddings_ele_xi_pair(eles, xis)),
                                arr(original.evaluate_embeddings_ele_xi_pair(*locate(original, points))),
                                atol=EXACT)
