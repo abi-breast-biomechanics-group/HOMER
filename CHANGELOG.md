@@ -29,9 +29,10 @@ Notable changes to HOMER.
   does not depend on an item's values is done once; on an eight-subject breast
   cohort that is 0.38 s against 1.04 s differentiating the stacked function.
 - General linear parameter maps.  Each element parameter is a weighted sum of
-  node fields, given by `MeshElement.param_map` and the identity when that is
-  `None`; `generate_mesh` assembles them into `ele_map` and `ele_weights`.  A
-  scale factor is a single weighted term and a hanging node a weighted sum.
+  node fields, given by `MeshElement.param_map`, which holds only the local
+  DOFs that differ from the identity; `generate_mesh` assembles them into
+  `ele_map` and `ele_weights`.  A scale factor is a single weighted term and a
+  hanging node a weighted sum.
 - `refine_elements` refines chosen elements, to any depth, keeping the mesh
   admissible, and leaves the nodes they share with coarser neighbours
   hanging, drawn from the coarse element.  The children reproduce their

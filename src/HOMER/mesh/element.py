@@ -43,7 +43,7 @@ class MeshElement:
         Pre-computed basis-product index pairs.  Computed automatically
         when ``None``; supply a cached value to skip recomputation.
     :param param_map:
-        How each element parameter is drawn from the nodes; see
+        The local DOFs that are not drawn from their own node's own field; see
         :attr:`param_map`.
     :param id:
         Optional element identifier.
@@ -51,17 +51,18 @@ class MeshElement:
     :ivar ndim: int
         Parametric dimensionality (2 or 3).
     :ivar nodes: list
-        The element's local node pool, as indexes or ids.  Without a
+        The element's local node pool, as indexes or ids.  With an empty
         :attr:`param_map` it is the basis node lattice, direction 0 fastest.
-    :ivar param_map: dict | None
+    :ivar param_map: dict
         The general linear map from the element's parameters to its nodes'
         parameters.  An element parameter -- a *local DOF* -- is a ``(j, field)``
         pair: lattice position *j* and a field of :attr:`local_dof_fields`.  Each
         local DOF maps to a list of ``(k, field, weight)`` terms, and takes the
         weighted sum of those fields of the nodes at pool positions *k*.  A
-        weight scales every component of the field alike.  ``None`` is the
-        identity, ``(j, field) -> [(j, field, 1.0)]``; otherwise every local DOF
-        must be given.
+        weight scales every component of the field alike.  A local DOF the map
+        does not give is the identity, ``(j, field) -> [(j, field, 1.0)]``, and
+        the map holds only the local DOFs that differ from it; :meth:`terms`
+        reads either.
     :ivar local_dof_fields: list[str]
         ``'loc'`` followed by :attr:`used_node_fields`, the fields a lattice
         position holds a local DOF for.
@@ -100,15 +101,15 @@ class MeshElement:
         :param BP_inds:
             Pre-computed basis-product index pairs (optional optimisation).
         :param param_map:
-            The element's parameter map, or ``None`` for the identity.
+            The terms of each local DOF that differs from the identity.
         :param box:
             Where the element sits in the lattice it was refined from.
         :param id:
             Optional element identifier.
 
         :raises ValueError: If neither *node_indexes* nor *node_ids* is provided, or if
-            both are provided, or if *param_map* does not give exactly the
-            element's local DOFs.
+            both are provided, or if *param_map* gives a local DOF the element
+            does not have.
         """
         if node_ids is None and node_indexes is None:
             raise ValueError("An element must be associated with a list of nodes, either by index or node id")
@@ -133,11 +134,22 @@ class MeshElement:
         self.num_nodes = int(np.prod([len(b.node_locs) for b in self.basis_functions]))
         self.local_dof_fields = ['loc'] + list(self.used_node_fields)
 
-        if param_map is not None and set(param_map) != set(self.local_dofs):
-            raise ValueError("A param_map gives terms for every local DOF of the element and no "
-                             f"others; expected the local DOFs {self.local_dofs}")
         self.param_map = param_map
         self.box = box
+
+    @property
+    def param_map(self) -> dict:
+        return self._param_map
+
+    @param_map.setter
+    def param_map(self, param_map: Optional[dict]) -> None:
+        param_map = param_map or {}
+        unknown = set(param_map) - set(self.local_dofs)
+        if unknown:
+            raise ValueError(f"A param_map gives terms for local DOFs of the element; {sorted(unknown)} "
+                             f"are not among {self.local_dofs}")
+        self._param_map = {local_dof: terms for local_dof, terms in param_map.items()
+                           if terms != [(*local_dof, 1.0)]}
 
     @property
     def local_dofs(self) -> list[tuple[int, str]]:
@@ -146,9 +158,7 @@ class MeshElement:
 
     def terms(self, local_dof: tuple[int, str]) -> list[tuple[int, str, float]]:
         """The ``(k, field, weight)`` terms *local_dof* is the weighted sum of."""
-        if self.param_map is None:
-            return [(local_dof[0], local_dof[1], 1.0)]
-        return self.param_map[local_dof]
+        return self.param_map.get(local_dof, [(*local_dof, 1.0)])
 
     @property
     def derivative_orders(self) -> np.ndarray:

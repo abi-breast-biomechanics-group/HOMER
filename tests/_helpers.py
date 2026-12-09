@@ -51,7 +51,7 @@ def apex_cone(n_sides=4):
         rim = [[3 + layer * n_sides + (e + k) % n_sides for k in (0, 1)] for layer in range(3)]
         lattice = [i for layer in range(3) for i in (layer, layer, *rim[layer])]
         element = MeshElement(node_indexes=lattice, basis_functions=(H3, H3, L2))
-        param_map = {(j, f): [(j, f, 1.0)] for j, f in element.local_dofs}
+        param_map = {}
         for j in (0, 1, 4, 5, 8, 9):
             t = step * (e + j % 2)
             param_map[(j, 'du')] = []

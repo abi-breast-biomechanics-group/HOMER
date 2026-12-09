@@ -6,9 +6,13 @@ the fix: the ordering is the mesh's parametric lattice, and applying it changes
 nothing else -- not the geometry, not the fields, not the constraints.
 """
 
+import copy
+import itertools
+
 import numpy as np
 import pytest
 
+from HOMER import Mesh, MeshElement, MeshNode
 from HOMER.basis_definitions import B3, H3, L1, L2
 from HOMER.geometry import basic_surfaceMN, cube, cubeMNO
 from HOMER.mesh import reordering
@@ -16,8 +20,8 @@ from HOMER.mesh.reordering import (apply_node_permutation, element_lattice_coord
                                    node_permutation, preserving_permutation,
                                    reorder_nodes, resolve_strategy)
 
-from _helpers import CLOSE, EXACT, arr, node_locs
-from HOMER.examples import unit_hex
+from _helpers import CLOSE, EXACT, apex_cone, arr, node_locs
+from HOMER.examples import hermite_cube, unit_hex
 
 
 def is_lexicographic(locs, decimals=4):
@@ -321,6 +325,92 @@ def test_two_separate_blocks_are_ordered_a_block_at_a_time():
     assert first_block[:first_block.sum()].all()
     assert is_lexicographic(node_locs(pair)[first_block])
     assert is_lexicographic(node_locs(pair)[~first_block])
+
+
+####################################### parameter maps follow the nodes
+
+def hanging_square(by_id):
+    """A unit square whose corner 0 is drawn from two nodes off its lattice, and corner 3 scaled."""
+    locs = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [-1, -1, 0], [2, -1, 0]]
+    names = list('abcdef')
+    nodes = [MeshNode(loc=np.array(l, dtype=float), id=n if by_id else None) for l, n in zip(locs, names)]
+    pool = {'node_ids': names} if by_id else {'node_indexes': list(range(6))}
+    param_map = {(0, 'loc'): [(4, 'loc', 2 / 3), (5, 'loc', 1 / 3)], (3, 'loc'): [(3, 'loc', 0.5)]}
+    return Mesh(nodes=nodes, elements=MeshElement(basis_functions=(L1, L1), param_map=param_map, **pool))
+
+
+def locally_refined():
+    mesh = hermite_cube()
+    mesh.refine(2)
+    mesh.refine_elements([0])
+    return mesh
+
+
+def element_params(mesh):
+    return np.array([mesh.get_element_params(e) for e in range(len(mesh.elements))])
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=['by-index', 'by-id'])
+def test_a_param_map_draws_the_same_parameters_under_every_permutation_of_the_nodes(by_id):
+    reference = hanging_square(by_id)
+    before = element_params(reference)
+    assert not np.array_equal(before, element_params(Mesh(
+        nodes=copy.deepcopy(reference.nodes),
+        elements=MeshElement(basis_functions=(L1, L1), node_indexes=list(range(4))))))
+
+    for perm in itertools.permutations(range(6)):
+        mesh = hanging_square(by_id)
+        apply_node_permutation(mesh, np.array(perm))
+
+        assert mesh.elements[0].param_map == reference.elements[0].param_map
+        np.testing.assert_array_equal(element_params(mesh), before)
+
+
+MAPPED = {'apex': apex_cone, 'hanging': locally_refined}
+
+
+@pytest.mark.parametrize("build", MAPPED.values(), ids=MAPPED.keys())
+@pytest.mark.parametrize("seed", range(3))
+def test_a_mesh_with_param_maps_is_unchanged_by_a_random_permutation(build, seed):
+    mesh = build()
+    assert any(e.param_map for e in mesh.elements)
+    maps = [copy.deepcopy(e.param_map) for e in mesh.elements]
+    before_params, before_shape = element_params(mesh), sample(mesh)
+
+    apply_node_permutation(mesh, np.random.default_rng(seed).permutation(len(mesh.nodes)))
+
+    assert [e.param_map for e in mesh.elements] == maps
+    np.testing.assert_array_equal(element_params(mesh), before_params)
+    np.testing.assert_allclose(sample(mesh), before_shape, atol=EXACT)
+
+
+@pytest.mark.parametrize("build", MAPPED.values(), ids=MAPPED.keys())
+@pytest.mark.parametrize("strategy", ['lattice', 'spatial', 'bandwidth'])
+def test_every_ordering_carries_the_param_maps(build, strategy):
+    mesh = build()
+    before_params, before_shape = element_params(mesh), sample(mesh)
+
+    perm = reorder_nodes(mesh, strategy)
+
+    assert sorted(perm.tolist()) == list(range(len(mesh.nodes)))
+    np.testing.assert_array_equal(element_params(mesh), before_params)
+    np.testing.assert_allclose(sample(mesh), before_shape, atol=EXACT)
+
+
+def test_dropping_an_element_renumbers_under_the_maps_that_remain():
+    """Element 8 is a coarse corner: the one node only it holds is numbered below the mapped elements'."""
+    mesh = locally_refined()
+    n_nodes = len(mesh.nodes)
+    kept = [e for e in range(len(mesh.elements)) if e != 8]
+    before_params = element_params(mesh)[kept]
+    before_shape = sample(mesh).reshape(len(mesh.elements), -1, 3)[kept]
+
+    mesh.drop_elements(8)
+
+    assert len(mesh.nodes) == n_nodes - 1
+    assert any(e.param_map for e in mesh.elements)
+    np.testing.assert_array_equal(element_params(mesh), before_params)
+    np.testing.assert_allclose(sample(mesh).reshape(len(kept), -1, 3), before_shape, atol=EXACT)
 
 
 def test_the_permutation_is_returned_so_an_index_list_can_follow_it():

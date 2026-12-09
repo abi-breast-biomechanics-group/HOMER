@@ -151,7 +151,7 @@ def test_refine_by_non_uniform_xi_breaks_is_exact_for_hermite():
     mesh.refine(by_xi_refinement=UNEVEN)
 
     assert max_distance_to(mesh, before) < 1e-5
-    assert any(e.param_map is not None for e in mesh.elements)
+    assert any(e.param_map for e in mesh.elements)
 
 
 def test_a_second_uneven_refine_is_exact_too():
@@ -177,7 +177,7 @@ def test_an_even_refine_writes_no_maps():
 
     mesh.refine(2)
 
-    assert all(e.param_map is None for e in mesh.elements)
+    assert not any(e.param_map for e in mesh.elements)
 
 
 def test_an_unevenly_refined_mesh_rebases_and_round_trips(tmp_path):
@@ -296,11 +296,7 @@ def test_rebase_to_lagrange_keeps_a_collapsed_face_one_node():
     nodes = [MeshNode(loc=np.array(l, dtype=float), du=zero, dv=zero, dw=np.array([0, 0, 1.]),
                       dudv=zero, dudw=zero, dvdw=zero, dudvdw=zero) for l in locs]
     element = MeshElement(node_indexes=[0, 1, 2, 3, 4, 4, 4, 4], basis_functions=(H3,) * 3)
-    param_map = {(j, f): [(j, f, 1.0)] for j, f in element.local_dofs}
-    for j in range(4, 8):
-        for f in ('du', 'dv', 'dudv', 'dudw', 'dvdw', 'dudvdw'):
-            param_map[(j, f)] = []
-    element.param_map = param_map
+    element.param_map = {(j, f): [] for j in range(4, 8) for f in ('du', 'dv', 'dudv', 'dudw', 'dvdw', 'dudvdw')}
     source = Mesh(nodes=nodes, elements=element)
 
     out = source.rebase([L3] * 3)

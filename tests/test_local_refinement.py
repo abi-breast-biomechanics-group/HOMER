@@ -106,10 +106,8 @@ def test_the_children_reproduce_a_parent_drawn_through_a_param_map():
                           dw=np.array(t, dtype=float), dudv=zero, dudw=zero, dvdw=zero, dudvdw=zero)
                  for l, t in zip(locs, tangents)]
         element = MeshElement(node_indexes=[0, 1, 2, 3, 5, 5, 5, 5], basis_functions=(H3,) * 3)
-        param_map = {(j, f): [(j, f, 1.0)] for j, f in element.local_dofs}
-        for j, a in zip(range(4, 8), [1.0, 0.5, -0.5, 2.0]):
-            param_map[(j, 'dw')] = [(j, 'dw', 1.0), (j, 'dv', a)]
-        element.param_map = param_map
+        element.param_map = {(j, 'dw'): [(j, 'dw', 1.0), (j, 'dv', a)]
+                             for j, a in zip(range(4, 8), [1.0, 0.5, -0.5, 2.0])}
         return Mesh(nodes=nodes, elements=element)
 
     original = build()

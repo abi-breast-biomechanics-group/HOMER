@@ -117,10 +117,9 @@ generalises this to a weighted sum of node fields, so a local DOF can be scaled,
 or interpolated from several nodes:
 
 ```python exec="true" source="above" session="architecture"
-param_map = {dof: [(dof[0], dof[1], 1.0)] for dof in elem2d.local_dofs}  # the identity
-param_map[(0, 'du')] = [(0, 'du', 0.5)]                                  # one scaled local DOF
-scaled = MeshElement(node_indexes=[0, 1, 2, 3], basis_functions=H3**2, param_map=param_map)
-print(scaled.terms((0, 'du')))
+scaled = MeshElement(node_indexes=[0, 1, 2, 3], basis_functions=H3**2,
+                     param_map={(0, 'du'): [(0, 'du', 0.5)]})   # one scaled local DOF
+print(scaled.terms((0, 'du')), scaled.terms((1, 'du')))
 ```
 
 Terms point at positions in the element's `nodes` list, which is the element's

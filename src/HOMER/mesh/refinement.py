@@ -232,11 +232,9 @@ def _element_widths(element: MeshElement) -> np.ndarray:
         If a direction has derivatives but no local DOF that plainly scales one.
     """
     widths = np.ones(element.ndim)
-    if element.param_map is None:
-        return widths
     orders = element.derivative_orders
     for d, first in enumerate(np.eye(element.ndim, dtype=int)):
-        along = [element.param_map[element.local_dofs[s]] for s in np.flatnonzero((orders == first).all(1))]
+        along = [element.terms(element.local_dofs[s]) for s in np.flatnonzero((orders == first).all(1))]
         plain = [terms[0][2] for terms in along if len(terms) == 1]
         if along and not plain:
             raise NotImplementedError(f"no local DOF of this element plainly scales a derivative along "
@@ -246,14 +244,9 @@ def _element_widths(element: MeshElement) -> np.ndarray:
     return widths
 
 
-def _width_map(element: MeshElement, widths: np.ndarray) -> Optional[dict]:
-    """The map scaling each derivative local DOF by the widths of its directions.
-
-    ``None`` -- the identity -- when every scale is 1.
-    """
+def _width_map(element: MeshElement, widths: np.ndarray) -> dict:
+    """The map scaling each derivative local DOF by the widths of its directions."""
     scale = np.prod(np.where(element.derivative_orders, widths, 1.0), axis=1)
-    if np.all(scale == 1):
-        return None
     return {local_dof: [(local_dof[0], local_dof[1], float(w))] for local_dof, w in zip(element.local_dofs, scale)}
 
 
@@ -295,14 +288,9 @@ def _rescale_derivatives(nodes: list, elements: list, unit: np.ndarray) -> None:
         for f in node:
             node[f] = node[f] * scale[f]
     for element in elements:
-        element.param_map = _without_identity({local_dof: [(k, g, round(w / scale[g], EXACT_DIGITS))
-                                                           for k, g, w in element.terms(local_dof)]
-                                               for local_dof in element.local_dofs})
-
-
-def _without_identity(param_map: dict) -> Optional[dict]:
-    """*param_map*, or ``None`` when every local DOF is its own position's own field."""
-    return None if all(terms == [(j, f, 1.0)] for (j, f), terms in param_map.items()) else param_map
+        element.param_map = {local_dof: [(k, g, round(w / scale[g], EXACT_DIGITS))
+                                         for k, g, w in element.terms(local_dof)]
+                             for local_dof in element.local_dofs}
 
 
 def _fit_children(field: 'MeshField', elements: list, n_nodes: int, parent: np.ndarray,
@@ -545,7 +533,7 @@ def _functions_to_nodes(field: 'MeshField', leaves: dict) -> tuple[list, dict]:
                         pool.append(node)
                     terms.append((pool.index(node), h, float(w * table[s, t])))
             param_map[(j, f)] = terms
-        written[i] = (pool, _without_identity(param_map))
+        written[i] = (pool, param_map)
     return new_values, written
 
 

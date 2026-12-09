@@ -145,13 +145,13 @@ def test_an_element_referencing_nodes_by_id_reloads_the_same_way(tmp_path):
 def test_a_param_map_survives_a_round_trip(tmp_path):
     mesh = hermite_cube()
     element = mesh.elements[0]
-    element.param_map = {(j, f): [(j, f, 0.5 if f == 'dw' else 1.0)] for j, f in element.local_dofs}
+    element.param_map = {(j, 'dw'): [(j, 'dw', 0.5)] for j in range(element.num_nodes)}
     mesh.generate_mesh()
     xis = np.random.default_rng(0).random((10, 3))
 
     loaded = roundtrip(mesh, tmp_path)
 
-    assert loaded.elements[0].param_map == element.param_map
+    assert loaded.elements[0].param_map == element.param_map != {}
     np.testing.assert_allclose(arr(loaded.evaluate_embeddings([0] * 10, xis)),
                                arr(mesh.evaluate_embeddings([0] * 10, xis)), atol=EXACT)
 
