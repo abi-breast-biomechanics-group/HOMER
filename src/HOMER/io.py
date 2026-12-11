@@ -50,8 +50,8 @@ def dump_meshfield_to_dict(obj_field: MeshField) -> dict:
     * ``'elements'`` – ordered dict of element definitions, each with
       ``'nodes'`` (list of node indexes/ids), ``'basis'`` (list of basis
       class name strings), ``'used_index'`` (bool), and ``'param_map'`` as
-      ``[j, field, [[k, field, weight], …]]`` rows for an element that has
-      one, and ``'box'`` as ``[component, origin, size]`` for one that was
+      ``[j, field, [[k, field, weight], …]]`` rows for the local DOFs an
+      element's map gives, and ``'box'`` as ``[component, origin, size]`` for one that was
       locally refined.
 
     :param obj_field:
@@ -88,7 +88,7 @@ def dump_meshfield_to_dict(obj_field: MeshField) -> dict:
             component, origin, size = element.box
             #dyadic, so exact as floats
             ele_def['box'] = [int(component), [float(x) for x in origin], float(size)]
-        if element.param_map is not None:
+        if element.param_map:
             ele_def['param_map'] = [[int(j), f, [[int(k), g, float(w)] for k, g, w in terms]]
                                     for (j, f), terms in element.param_map.items()]
         elements[ide] = ele_def
@@ -149,9 +149,7 @@ def _parse_field_from_dict(dict_rep: dict, field_cls: type[MeshField]) -> MeshFi
         elem_def = dict(elem_def)
         basis_functions = BasisGroup(basis_by_name(k) for k in elem_def['basis'])
         elem_id = _rehash_id(elem_def.get('id', None))
-        param_map = elem_def.get('param_map')
-        if param_map is not None:
-            param_map = {(j, f): [(k, g, w) for k, g, w in terms] for j, f, terms in param_map}
+        param_map = {(j, f): [(k, g, w) for k, g, w in terms] for j, f, terms in elem_def.get('param_map', [])}
         box = elem_def.get('box')
         if box is not None:
             box = (box[0], tuple(Fraction(x) for x in box[1]), Fraction(box[2]))

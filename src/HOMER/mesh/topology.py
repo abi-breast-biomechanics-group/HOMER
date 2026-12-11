@@ -101,16 +101,16 @@ def _face_support(self) -> dict[tuple[int, int, int], frozenset]:
     """
     support = {}
     for ide, element in enumerate(self.elements):
-        #a slot's DOFs are the terms of its map that carry any weight; slots are
+        #a local DOF's global DOFs are the terms of its map that carry any weight; local DOFs are
         #in the order BasisProductInds holds the weights
-        dofs, drawn = np.asarray(self.ele_map[ide]), np.asarray(self.ele_weights[ide]) != 0
+        dofs, drawn = np.asarray(self.ele_map[ide]), np.abs(np.asarray(self.ele_weights[ide])) > _SUPPORT_TOL
         factors = np.asarray(element.BasisProductInds)
         for dim, basis in enumerate(element.basis_functions):
             for side in (0, 1):
                 weights = np.abs(np.asarray(basis.fn(np.array([float(side)]))).ravel())
                 on_face = weights > _SUPPORT_TOL * weights.max()
-                slots = on_face[factors[:, dim]]
-                support[(ide, dim, side)] = frozenset(dofs[slots][drawn[slots]].tolist())
+                local_dofs = on_face[factors[:, dim]]
+                support[(ide, dim, side)] = frozenset(dofs[local_dofs][drawn[local_dofs]].tolist())
     return support
 
 
@@ -238,7 +238,9 @@ def _explore_topology(self):
     #On a mesh with boxes the faces left are exposed or a seam the lattice does
     #not close, and a seam joins two faces looking at each other; truncated
     #control-net functions can shape several exposed faces alike, so anything
-    #else there is exposed.
+    #else there is exposed.  Faces collapsed onto shared nodes, such as those
+    #meeting at an apex, are likewise shaped alike by several elements and are
+    #exposed.
     boxed = all(e.box is not None for e in self.elements)
     faces = []
     boundaries = list(conforming)
@@ -246,11 +248,8 @@ def _explore_topology(self):
         facing = len(group) == 2 and group[0][1] == group[1][1] and group[0][2] != group[1][2]
         if len(group) == 2 and (facing or not boxed):
             boundaries.append(sorted(group))
-        elif len(group) == 1 or boxed:
-            faces += group if self.ndim == 3 else []
         else:
-            raise ValueError(f"{len(group)} element faces are shaped by the same "
-                             f"parameters, so this is not a manifold mesh: {group}")
+            faces += group if self.ndim == 3 else []
     faces.sort()
 
     bmap = {}

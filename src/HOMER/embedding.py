@@ -693,7 +693,7 @@ def _make_jvp_helpers(mesh: MeshField, derivative: str, partial_mask: bool):
         dW/dp . p_dot = W(e, xi; p_dot)
 
     -- the same evaluation kernels at the tangent parameters.  This is why
-    *p_dot* must be widened with zeros in the non-optimisable slots: it is
+    *p_dot* must be widened with zeros in the non-optimisable entries: it is
     being passed as though it were a parameter vector, and a fixed parameter
     contributes no motion.
 
@@ -973,7 +973,7 @@ def build_embedding_fn(mesh: MeshField, *, derivative: str = 'exact',
 
             # Widen both the parameters and their tangent to full vectors
             # once, here, rather than inside the per-point rule.  The
-            # tangent is widened with *zeros* in the non-optimisable slots:
+            # tangent is widened with *zeros* in the non-optimisable entries:
             # `expand_fit_params` fills those from the stored geometry, which
             # is the right constant for a value and exactly wrong for a
             # derivative -- a fixed parameter does not move.

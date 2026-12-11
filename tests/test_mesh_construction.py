@@ -129,7 +129,7 @@ def test_hermite_basis_without_nodal_derivatives_is_rejected():
 
 
 def test_collapsed_element_maps_several_corners_onto_one_node():
-    """A degenerate hexahedron: four local slots share a single node.
+    """A degenerate hexahedron: four local DOFs share a single node.
 
     ``create_collapsed_mesh_H3H3H3_test.py`` drew this and asked whether it
     looked collapsed.  It is collapsed exactly when those corners evaluate to
@@ -154,8 +154,8 @@ def test_collapsed_element_maps_several_corners_onto_one_node():
 ############################################### parameter maps
 
 def scaled_dw_map(element, scale):
-    """The identity map, with every ``dw`` slot scaled: a single-term map with w != 1."""
-    return {(j, f): [(j, f, scale if f == 'dw' else 1.0)] for j, f in element.slots}
+    """Every ``dw`` local DOF scaled: a single-term map."""
+    return {(j, 'dw'): [(j, 'dw', scale)] for j in range(element.num_nodes)}
 
 
 def test_an_explicit_identity_map_is_the_default_map():
@@ -167,25 +167,34 @@ def test_an_explicit_identity_map_is_the_default_map():
     element.param_map = scaled_dw_map(element, 1.0)
     mesh.generate_mesh()
 
+    assert element.param_map == {}
     np.testing.assert_array_equal(arr(mesh.evaluate_embeddings([0] * 20, xis)), before)
 
 
-def test_a_param_map_must_give_every_slot():
+def test_a_local_dof_the_map_does_not_give_is_its_own_nodes_field():
+    element = MeshElement(node_indexes=list(range(8)), basis_functions=(L1,) * 3,
+                          param_map={(0, 'loc'): [(1, 'loc', 0.5), (2, 'loc', 0.5)]})
+
+    assert element.terms((0, 'loc')) == [(1, 'loc', 0.5), (2, 'loc', 0.5)]
+    assert element.terms((3, 'loc')) == [(3, 'loc', 1.0)]
+
+
+@pytest.mark.parametrize("local_dof", [(8, 'loc'), (0, 'du')])
+def test_a_param_map_gives_only_local_dofs_the_element_has(local_dof):
+    with pytest.raises(ValueError, match="not among"):
+        MeshElement(node_indexes=list(range(8)), basis_functions=(L1,) * 3, param_map={local_dof: []})
+
     element = MeshElement(node_indexes=list(range(8)), basis_functions=(L1,) * 3)
-    incomplete = {slot: [(slot[0], 'loc', 1.0)] for slot in element.slots[1:]}
-
-    with pytest.raises(ValueError, match="every slot"):
-        MeshElement(node_indexes=list(range(8)), basis_functions=(L1,) * 3, param_map=incomplete)
+    with pytest.raises(ValueError, match="not among"):
+        element.param_map = {local_dof: []}
 
 
-def test_a_slot_is_the_weighted_sum_of_its_terms():
+def test_a_local_dof_is_the_weighted_sum_of_its_terms():
     """Corner 0 of a unit square drawn a third of the way from node 4 to node 5."""
     locs = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [-1, -1, 0], [2, -1, 0]]
     nodes = [MeshNode(loc=np.array(l, dtype=float)) for l in locs]
-    param_map = {(j, 'loc'): [(j, 'loc', 1.0)] for j in range(4)}
-    param_map[(0, 'loc')] = [(4, 'loc', 2 / 3), (5, 'loc', 1 / 3)]
     element = MeshElement(node_indexes=list(range(6)), basis_functions=(L1, L1),
-                          param_map=param_map)
+                          param_map={(0, 'loc'): [(4, 'loc', 2 / 3), (5, 'loc', 1 / 3)]})
 
     mesh = Mesh(nodes=nodes, elements=element)
 
@@ -195,7 +204,7 @@ def test_a_slot_is_the_weighted_sum_of_its_terms():
 
 
 def test_the_fitting_weights_follow_the_map():
-    """W @ DOFs reproduces the evaluation once the map scales some slots."""
+    """W @ DOFs reproduces the evaluation once the map scales some local DOFs."""
     mesh = hermite_cube()
     mesh.elements[0].param_map = scaled_dw_map(mesh.elements[0], 0.5)
     mesh.generate_mesh()

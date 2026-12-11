@@ -79,7 +79,7 @@ _DEPTH = 0.3
 #the word it draws.  _add_cell mirrors them into world space.
 _ROWS = 3
 
-#Corners in element slot order: the xi_2 = 0 edge, then the xi_2 = 1 edge.
+#Corners in element lattice order: the xi_2 = 0 edge, then the xi_2 = 1 edge.
 _SQUARE = ((0, 0), (0, 1), (1, 0), (1, 1))
 #Two of the five letters need a cell that is not a square.  A repeated corner
 #collapses that edge, which is how the middle stroke of M and of E is a wedge.
@@ -123,16 +123,16 @@ def _add_cell(nodes, elements, quad, origin, tangents):
     element, so the extrusion runs the other way to keep the Jacobian positive.
     """
     zero = np.zeros(3)
-    slot = {}
+    first_node = {}
     for corner, tangent in zip(quad, tangents or ((0, 0, 0),) * 4):
-        if corner in slot:
+        if corner in first_node:
             continue
-        slot[corner] = len(nodes)
+        first_node[corner] = len(nodes)
         x = corner[0] + origin[0]
         y = _ROWS - (corner[1] + origin[1])
         #the tangent is mirrored with the geometry it is a tangent to
         dv = np.array([tangent[0], -tangent[1], tangent[2]], dtype=float)
-        #the two nodes of a corner are consecutive, so a slot pair is (i, i + 1)
+        #the two nodes of a corner are consecutive, (i, i + 1)
         nodes.extend(
             MeshNode(loc=np.array([x, y, z], dtype=float),
                      du=zero, dv=dv, dw=zero,
@@ -140,7 +140,7 @@ def _add_cell(nodes, elements, quad, origin, tangents):
             for z in (0.0, _DEPTH)
         )
     elements.append(MeshElement(
-        node_indexes=[slot[corner] + k for corner in quad for k in (0, 1)],
+        node_indexes=[first_node[corner] + k for corner in quad for k in (0, 1)],
         basis_functions=H3**3))
 
 

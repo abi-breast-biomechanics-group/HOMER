@@ -43,7 +43,7 @@ class MeshElement:
         Pre-computed basis-product index pairs.  Computed automatically
         when ``None``; supply a cached value to skip recomputation.
     :param param_map:
-        How each element parameter is drawn from the nodes; see
+        The local DOFs that are not drawn from their own node's own field; see
         :attr:`param_map`.
     :param id:
         Optional element identifier.
@@ -51,20 +51,21 @@ class MeshElement:
     :ivar ndim: int
         Parametric dimensionality (2 or 3).
     :ivar nodes: list
-        The element's local node pool, as indexes or ids.  Without a
+        The element's local node pool, as indexes or ids.  With an empty
         :attr:`param_map` it is the basis node lattice, direction 0 fastest.
-    :ivar param_map: dict | None
+    :ivar param_map: dict
         The general linear map from the element's parameters to its nodes'
-        parameters.  An element parameter -- a *slot* -- is a ``(j, field)``
-        pair: lattice position *j* and a field of :attr:`slot_fields`.  Each
-        slot maps to a list of ``(k, field, weight)`` terms, and takes the
+        parameters.  An element parameter -- a *local DOF* -- is a ``(j, field)``
+        pair: lattice position *j* and a field of :attr:`local_dof_fields`.  Each
+        local DOF maps to a list of ``(k, field, weight)`` terms, and takes the
         weighted sum of those fields of the nodes at pool positions *k*.  A
-        weight scales every component of the field alike.  ``None`` is the
-        identity, ``(j, field) -> [(j, field, 1.0)]``; otherwise every slot
-        must be given.
-    :ivar slot_fields: list[str]
+        weight scales every component of the field alike.  A local DOF the map
+        does not give is the identity, ``(j, field) -> [(j, field, 1.0)]``, and
+        the map holds only the local DOFs that differ from it; :meth:`terms`
+        reads either.
+    :ivar local_dof_fields: list[str]
         ``'loc'`` followed by :attr:`used_node_fields`, the fields a lattice
-        position holds a slot for.
+        position holds a local DOF for.
     :ivar box: tuple | None
         ``(component, origin, size)``, where the element sits in the lattice of
         the mesh it was locally refined from: the connected component, the
@@ -100,15 +101,15 @@ class MeshElement:
         :param BP_inds:
             Pre-computed basis-product index pairs (optional optimisation).
         :param param_map:
-            The element's parameter map, or ``None`` for the identity.
+            The terms of each local DOF that differs from the identity.
         :param box:
             Where the element sits in the lattice it was refined from.
         :param id:
             Optional element identifier.
 
         :raises ValueError: If neither *node_indexes* nor *node_ids* is provided, or if
-            both are provided, or if *param_map* does not give exactly the
-            element's slots.
+            both are provided, or if *param_map* gives a local DOF the element
+            does not have.
         """
         if node_ids is None and node_indexes is None:
             raise ValueError("An element must be associated with a list of nodes, either by index or node id")
@@ -131,30 +132,39 @@ class MeshElement:
         self.BasisProductInds = self._calc_basis_product_inds() if BP_inds is None else BP_inds
         self.id = id
         self.num_nodes = int(np.prod([len(b.node_locs) for b in self.basis_functions]))
-        self.slot_fields = ['loc'] + list(self.used_node_fields)
+        self.local_dof_fields = ['loc'] + list(self.used_node_fields)
 
-        if param_map is not None and set(param_map) != set(self.slots):
-            raise ValueError("A param_map gives terms for every slot of the element and no "
-                             f"others; expected the slots {self.slots}")
         self.param_map = param_map
         self.box = box
 
     @property
-    def slots(self) -> list[tuple[int, str]]:
-        """Every ``(j, field)`` slot, in the order the evaluators take parameters."""
-        return [(j, f) for j in range(self.num_nodes) for f in self.slot_fields]
+    def param_map(self) -> dict:
+        return self._param_map
 
-    def terms(self, slot: tuple[int, str]) -> list[tuple[int, str, float]]:
-        """The ``(k, field, weight)`` terms *slot* is the weighted sum of."""
-        if self.param_map is None:
-            return [(slot[0], slot[1], 1.0)]
-        return self.param_map[slot]
+    @param_map.setter
+    def param_map(self, param_map: Optional[dict]) -> None:
+        param_map = param_map or {}
+        unknown = set(param_map) - set(self.local_dofs)
+        if unknown:
+            raise ValueError(f"A param_map gives terms for local DOFs of the element; {sorted(unknown)} "
+                             f"are not among {self.local_dofs}")
+        self._param_map = {local_dof: terms for local_dof, terms in param_map.items()
+                           if terms != [(*local_dof, 1.0)]}
+
+    @property
+    def local_dofs(self) -> list[tuple[int, str]]:
+        """Every ``(j, field)`` local DOF, in the order the evaluators take parameters."""
+        return [(j, f) for j in range(self.num_nodes) for f in self.local_dof_fields]
+
+    def terms(self, local_dof: tuple[int, str]) -> list[tuple[int, str, float]]:
+        """The ``(k, field, weight)`` terms *local_dof* is the weighted sum of."""
+        return self.param_map.get(local_dof, [(*local_dof, 1.0)])
 
     @property
     def derivative_orders(self) -> np.ndarray:
-        """``(n_slots, ndim)``, 1 where a slot is a derivative along that direction.
+        """``(n_local_dofs, ndim)``, 1 where a local DOF is a derivative along that direction.
 
-        Read off the 1-D weight each slot takes in each direction, so it holds for
+        Read off the 1-D weight each local DOF takes in each direction, so it holds for
         any mix of bases without decoding field names.
         """
         return np.array([[b.weights[i].startswith('d') for b, i in zip(self.basis_functions, inds)]
