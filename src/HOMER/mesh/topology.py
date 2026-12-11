@@ -16,10 +16,8 @@ from typing import Optional
 import numpy as np
 import jax
 import jax.numpy as jnp
-import networkx as nx
 
 from HOMER.utils import build_full_lookup 
-from HOMER.mesh.reordering import _element_node_lists
 
 
 def associated_node_index(self, index_list:list, nodes_to_gather: Optional[list] = None, node_by_id = False):
@@ -82,64 +80,209 @@ def associated_node_index(self, index_list:list, nodes_to_gather: Optional[list]
     return param_ids
 
 
-def _explore_topology(self, rounding_res=5):
+#relative to the largest weight on the face: a basis evaluates its polynomial
+#form at the boundary, so a weight that is zero there can come back as roundoff,
+#which in float32 sits some two orders below this.  The smallest weight that
+#genuinely shapes a face -- B3's 1/6 -- sits five above.
+_SUPPORT_TOL = 1e-6
+
+
+def _face_support(self) -> dict[tuple[int, int, int], frozenset]:
+    """The parameters that shape each face, keyed by ``(element, direction, side)``.
+
+    An element weight is a product of one 1-D basis function per direction, so it
+    shapes a face when its factor in that face's own direction is non-zero there;
+    the face spans the other directions, so every one of their factors takes part.
+    Read off the bases like this the support holds for all of them: H3 and L1-L4
+    leave the parameters of the face's own nodes, B3 reaches a control point into
+    the element, and two elements that conform reach the same parameters from
+    either side in either case.  The parameters are DOFs, reached through each
+    element's parameter map.
     """
-    Explores the mesh topology, finding how neighbouring points connet to each other"""
-    if self.ndim == 2:
-        xi_l = np.array([
-            [0, 0.5], [1, 0.5],
-            [0.5, 0], [0.5, 1],
-        ])
-        tzip = ((0,0), (0,1), (1, 0), (1,1))
-    else:
-        xi_l = np.array([
-            [0, 0.5, 0.5], [1, 0.5, 0.5],
-            [0.5, 0, 0.5], [0.5, 1, 0.5],
-            [0.5, 0.5, 0], [0.5, 0.5, 1],
-        ])
-        tzip = ((0,0), (0,1), (1, 0), (1,1), (2, 0), (2, 1))
-    locs = self.evaluate_embeddings_in_every_element(xi_l)
-    l_jacs = self.evaluate_jacobians_in_every_element(xi_l)
-    n_ele = len(self.elements)
-    n_test = len(xi_l)
+    support = {}
+    for ide, element in enumerate(self.elements):
+        #a local DOF's global DOFs are the terms of its map that carry any weight; local DOFs are
+        #in the order BasisProductInds holds the weights
+        dofs, drawn = np.asarray(self.ele_map[ide]), np.abs(np.asarray(self.ele_weights[ide])) > _SUPPORT_TOL
+        factors = np.asarray(element.BasisProductInds)
+        for dim, basis in enumerate(element.basis_functions):
+            for side in (0, 1):
+                weights = np.abs(np.asarray(basis.fn(np.array([float(side)]))).ravel())
+                on_face = weights > _SUPPORT_TOL * weights.max()
+                local_dofs = on_face[factors[:, dim]]
+                support[(ide, dim, side)] = frozenset(dofs[local_dofs][drawn[local_dofs]].tolist())
+    return support
 
 
+def _box_pairs(self) -> tuple[list, dict]:
+    """``(conforming, hanging)``: the faces that meet, read off the elements' boxes.
 
-    locs = np.round(locs, rounding_res)
-    _, idx, inv, cnt = np.unique(
-        locs, axis=0,
-        return_index=True,
-        return_inverse=True,
-        return_counts=True
-    )
+    Two faces meet when they lie in the same plane, face each other and
+    overlap.  Of the same size they conform; otherwise the smaller hangs on the
+    larger, which refinement keeps exactly twice its size, on the lattice of its
+    own size -- so either partner is one lookup away.  A mesh with no boxes has
+    neither.
+    """
+    boxes = [e.box for e in self.elements]
+    if any(b is None for b in boxes):
+        return [], {}
+
+    def key(c, d, side, origin, size):
+        return c, d, side, origin[d] + side * size, size, tuple(x for t, x in enumerate(origin) if t != d)
+
+    faces = {key(c, d, side, origin, size): (e, d, side)
+             for e, (c, origin, size) in enumerate(boxes)
+             for d, side in itertools.product(range(self.ndim), (0, 1))}
+    conforming, hanging = [], {}
+    for e, (c, origin, size) in enumerate(boxes):
+        coarse = tuple((x // (2 * size)) * 2 * size for x in origin)
+        for d, side in itertools.product(range(self.ndim), (0, 1)):
+            plane = origin[d] + side * size
+            across = list(origin)
+            across[d] = plane - (1 - side) * size
+            twin = faces.get(key(c, d, 1 - side, tuple(across), size))
+            if twin is not None and side == 1:
+                conforming.append([(e, d, side), twin])
+            #the coarse element on the far side has its opposite face in this plane
+            across = list(coarse)
+            across[d] = plane - (1 - side) * 2 * size
+            big = faces.get(key(c, d, 1 - side, tuple(across), 2 * size))
+            if big is not None:
+                hanging[(e, d, side)] = big
+    return conforming, hanging
+
+
+def _hanging_affine(self, small, big) -> tuple[np.ndarray, np.ndarray]:
+    """``(A, b)`` with ``xi_big = A * xi_small + b``, across one hanging face, from the boxes."""
+    (_, o_small, s_small), (_, o_big, s_big) = self.elements[small[0]].box, self.elements[big[0]].box
+    A = np.full(self.ndim, float(s_small / s_big))
+    b = np.array([float((x - y) / s_big) for x, y in zip(o_small, o_big)])
+    return A, b
+
+
+def _hanging_crossings(self):
+    """The per-face table :func:`topomap` crosses hanging faces with.
+
+    ``(target, A, b, lo, hi)``, each indexed ``[element, direction, side, m]``
+    over the *m* elements across that face: a small face has its coarse face
+    alone, a coarse face every small face against it.  Crossing to candidate *m*
+    maps ``xi -> A * xi + b``, and the candidate holds the point when its
+    tangential coordinates lie in ``[lo, hi]``; the crossing direction is left
+    unbounded.  ``None`` when the mesh has no hanging faces.
+    """
+    if not self.hanging:
+        return None
+    across = {}
+    for small, big in self.hanging.items():
+        A, b = _hanging_affine(self, small, big)
+        across.setdefault(small, []).append((big[0], A, b))
+        across.setdefault(big, []).append((small[0], 1 / A, -b / A))
+
+    n_cand = max(len(c) for c in across.values())
+    shape = (len(self.elements), self.ndim, 2, n_cand)
+    target = np.full(shape, -1, dtype=np.int32)
+    A_all, b_all = np.ones(shape + (self.ndim,)), np.zeros(shape + (self.ndim,))
+    lo, hi = np.full(shape + (self.ndim,), -np.inf), np.full(shape + (self.ndim,), np.inf)
+    for (e, d, side), candidates in across.items():
+        for m, (to, A, b) in enumerate(candidates):
+            target[e, d, side, m], A_all[e, d, side, m], b_all[e, d, side, m] = to, A, b
+            #the source xi the candidate covers is where its own [0, 1] maps back to
+            ends = np.sort(np.stack([-b / A, (1 - b) / A]), axis=0)
+            tangential = np.arange(self.ndim) != d
+            lo[e, d, side, m, tangential] = ends[0, tangential]
+            hi[e, d, side, m, tangential] = ends[1, tangential]
+    return tuple(jnp.asarray(x) for x in (target, A_all, b_all, lo, hi))
+
+
+def _explore_topology(self):
+    """
+    Explores the mesh topology, finding how neighbouring elements connect to each other
+
+    Two elements share a face when the same parameters shape them both on it,
+    which is the condition that makes them conform, and which
+    :func:`_face_support` reads straight off their bases.  Hashing the evaluated
+    face centres -- what this used to do -- asks the same question of the
+    geometry instead, and drops an adjacency whenever two coincident centres
+    round apart, which in float32 they do often enough to tear a mesh in half on
+    the next rebase.
+
+    What it finds depends only on the elements and the parameters they are wired
+    to, so a regeneration that moved neither has nothing new to say.  That is
+    worth checking because :meth:`~HOMER.mesh.field.MeshField.generate_mesh`
+    is called far more often than a mesh changes -- once per element added,
+    several times per refinement -- and this is the expensive half of it.
+    """
+    signature = (self.true_param_array.tobytes(),
+                 np.asarray(self.ele_map).tobytes(),
+                 np.asarray(self.ele_weights).tobytes(),
+                 tuple(e.box for e in self.elements),
+                 self.ndim, len(self.elements))
+    if (getattr(self, "_topo_signature", None) == signature
+            and getattr(self, "topomap", None) is not None):
+        return
+
+    #faces the boxes place are paired by them, exactly; the rest -- every face of
+    #a mesh never refined locally, and a seam the lattice does not close -- by
+    #the parameters that shape them
+    conforming, self.hanging = _box_pairs(self)
+    placed = ({f for pair in conforming for f in pair}
+              | self.hanging.keys() | set(self.hanging.values()))
+    support = _face_support(self)
+    groups = {}
+    for face in support.keys() - placed:
+        groups.setdefault(support[face], []).append(face)
+
+    #a face no other element is shaped by is exposed; one that two elements share
+    #is a boundary between them.  A 2-D mesh is all surface: it has boundaries,
+    #but no exposed faces, whatever a face would even mean for one
+    #On a mesh with boxes the faces left are exposed or a seam the lattice does
+    #not close, and a seam joins two faces looking at each other; truncated
+    #control-net functions can shape several exposed faces alike, so anything
+    #else there is exposed.  Faces collapsed onto shared nodes, such as those
+    #meeting at an apex, are likewise shaped alike by several elements and are
+    #exposed.
+    boxed = all(e.box is not None for e in self.elements)
     faces = []
+    boundaries = list(conforming)
+    for group in groups.values():
+        facing = len(group) == 2 and group[0][1] == group[1][1] and group[0][2] != group[1][2]
+        if len(group) == 2 and (facing or not boxed):
+            boundaries.append(sorted(group))
+        else:
+            faces += group if self.ndim == 3 else []
+    faces.sort()
+
     bmap = {}
-
-
     lookup_arr = np.ones((len(self.elements), self.ndim, 2), dtype=int) * -1
 
-    for idu, cn in enumerate(cnt): #undefined behaviour here, what even is a face for a 2D object
-        if cn == 1 and self.ndim == 3: #this region appeared once, so it's a "face"
-            ele = idx[idu]//n_test
-            test_n = idx[idu]%n_test
-            faces.append((int(ele),) + tzip[test_n])
-        if cn == 2: #this point appeared multiple times, and defines a transition boundary.
-            inds = np.where(inv == idu)[0]
-            ele = inds//n_test
-            test_n = inds%n_test
-            tested = [tzip[t] for t in test_n]
-            rel_jac = [l_jacs[t] for t in inds]
-            rel_dirs = np.sum(rel_jac[0]*rel_jac[1], axis=0) > 0
-            bmap[(ele[0],) + tested[0]] = [(ele[1],) + tested[1], rel_dirs]
-            bmap[(ele[1],) + tested[1]] = [(ele[0],) + tested[0], rel_dirs]
+    if boundaries:
+        #the face centres, in the order evaluate_jacobians_in_every_element
+        #returns them: direction slowest, side fastest
+        tzip = [(dim, side) for dim in range(self.ndim) for side in (0, 1)]
+        xi_l = np.full((len(tzip), self.ndim), 0.5)
+        xi_l[np.arange(len(tzip)), [dim for dim, _ in tzip]] = [side for _, side in tzip]
+        at = {face: i for i, face in enumerate(tzip)}
 
-            #bmap is extra
-            lookup_arr[ele[0], tested[0][0], tested[0][1]] = ele[1]
-            # print(ele, tested)
-            lookup_arr[ele[1], tested[1][0], tested[1][1]] = ele[0]
+        #which way the two elements run relative to each other is geometry, not
+        #topology, so this much is still read off the mesh where it sits.  Pinned
+        #to the mesh's own parameters rather than whatever is ambient: this can be
+        #reached from inside a jit trace, and the topology is a property of where
+        #the mesh actually is, not of the tangent being pushed through it
+        concrete = np.asarray(self.optimisable_param_array)
+        l_jacs = np.asarray(
+            self.evaluate_jacobians_in_every_element(xi_l, fit_params=concrete))
 
-        # elif cn > 2:
-        #     raise ValueError("Mesh had multiple elements intersecting at a single point")
+        for face_a, face_b in boundaries:
+            jac_a = l_jacs[face_a[0] * len(tzip) + at[face_a[1:]]]
+            jac_b = l_jacs[face_b[0] * len(tzip) + at[face_b[1:]]]
+            rel_dirs = np.sum(jac_a * jac_b, axis=0) > 0
+
+            bmap[face_a] = [face_b, rel_dirs]
+            bmap[face_b] = [face_a, rel_dirs]
+
+            lookup_arr[face_a[0], face_a[1], face_a[2]] = face_b[0]
+            lookup_arr[face_b[0], face_b[1], face_b[2]] = face_a[0]
+
     lookup_arr = jnp.asarray(lookup_arr)
     #face if once, 
     # test_faces = self.get_faces()
@@ -247,7 +390,55 @@ def _explore_topology(self, rounding_res=5):
         out_xi = jnp.where(final_valid[..., None], xi_mapped, jnp.clip(xi, 0.0, 1.0))
 
         return out_ele.squeeze(), out_xi.squeeze(), final_valid.squeeze()
-    self.topomap = topomap_fast_subset
+    crossings = _hanging_crossings(self)
+    if crossings is None:
+        self.topomap = topomap_fast_subset
+        self._topo_signature = signature
+        return
+    target, A_all, b_all, lo, hi = crossings
+    axes = jnp.arange(self.ndim)
+
+    @jax.jit
+    def topomap_hanging(ele, xi):
+        """:func:`topomap_fast_subset`, then across a hanging face where it found nothing.
+
+        A point the conforming lookup cannot place, standing outside a face that
+        hangs, crosses to the element across it whose part of the face holds the
+        point -- the first such face and element -- and any other direction it
+        is outside along is clipped, as the conforming lookup degrades.
+        """
+        xi = jnp.asarray(xi)
+        ele = jnp.asarray(ele, dtype=jnp.int32)
+        out_ele, out_xi, valid = topomap_fast_subset(ele, xi)
+        out_ele, out_xi, valid = (out_ele.reshape(ele.shape), out_xi.reshape(xi.shape),
+                                  valid.reshape(ele.shape))
+
+        #every (direction, element across) candidate of the point, flattened
+        batch, n_cand = ele.shape, target.shape[-1]
+        clipped = jnp.clip(xi, 0.0, 1.0)
+        side = (xi > 1.0).astype(jnp.int32)
+        face = (ele[..., None], axes, side)
+        point = jnp.where(jnp.eye(self.ndim, dtype=bool), xi[..., None, :], clipped[..., None, :])
+        point = jnp.repeat(point, n_cand, axis=-2)
+        cand_target = target[face].reshape(batch + (-1,))
+        cand_A, cand_b, cand_lo, cand_hi = (x[face].reshape(batch + (-1, self.ndim))
+                                            for x in (A_all, b_all, lo, hi))
+        outside = jnp.repeat((xi < 0.0) | (xi > 1.0), n_cand, axis=-1)
+        usable = (outside & (cand_target >= 0)
+                  & jnp.all((point >= cand_lo) & (point <= cand_hi), axis=-1))
+
+        first = jnp.argmax(usable, axis=-1)
+        take = lambda x: jnp.take_along_axis(x, first[..., None, None], axis=-2)[..., 0, :]
+        hanging_ele = jnp.take_along_axis(cand_target, first[..., None], axis=-1)[..., 0]
+        hanging_xi = take(cand_A) * take(point) + take(cand_b)
+
+        use = ~valid & jnp.any(usable, axis=-1)
+        return (jnp.where(use, hanging_ele, out_ele).squeeze(),
+                jnp.where(use[..., None], hanging_xi, out_xi).squeeze(),
+                (valid | use).squeeze())
+
+    self.topomap = topomap_hanging
+    self._topo_signature = signature
 
 
 def get_xi_surface_nodes(self, xi_dim, bound_val):
@@ -256,14 +447,12 @@ def get_xi_surface_nodes(self, xi_dim, bound_val):
     elements which have no neighbouring element at that boundary, and the nodes whose
     basis functions have support on the face those elements expose.
 
-    The bases are a tensor product, so a local node contributes to the
-    ``xi_dim = bound_val`` face exactly when its own 1-D basis function is non-zero
-    there - the other directions sweep the whole face and drop out.  The face is
-    therefore a property of one 1-D basis and the element's node ordering, and needs
-    no mesh evaluation.  For an interpolatory basis this is the single layer of nodes
-    sitting on the face; for a control-net basis such as
-    :data:`~HOMER.basis_definitions.B3` it is every layer with support there,
-    which is the set that actually controls the surface.
+    A node is on the face when one of its DOFs shapes it, which is the
+    question :func:`_face_support` answers for the topology.  Read off the
+    bases, it holds for every one of them: an interpolatory basis gives the
+    single layer of nodes sitting on the face, and a control-net basis such as
+    :data:`~HOMER.basis_definitions.B3` every layer with support there, which is
+    the set that actually controls the surface.  It needs no mesh evaluation.
 
     :param xi_dim:
         Parametric direction whose boundary to look at, 0-based.
@@ -275,66 +464,27 @@ def get_xi_surface_nodes(self, xi_dim, bound_val):
         neighbour on that boundary, and the indices of the nodes their bases give
         support on it.
     """
-    valid_elements = np.where(self._topo_lookup[:, xi_dim, bound_val] == -1)[0]
-
-    bases = self.elements[0].basis_functions
-    basis = bases[xi_dim]
-    #the weights of a direction are grouped by node, so a Hermite node's value and
-    #derivative weights collapse back onto the one node
-    supported = np.asarray(basis.fn(jnp.array([float(bound_val)]))).ravel() != 0
-    supported = supported.reshape(len(basis.node_locs), -1).any(axis=1)
-
-    #local nodes are the Fortran-ordered lattice of the 1-D bases, direction 0 fastest
-    nodes_per_dim = [len(b.node_locs) for b in bases]
-    stride = int(np.prod(nodes_per_dim[:xi_dim]))
-    local = np.arange(int(np.prod(nodes_per_dim)))
-    on_face = np.where(supported[(local // stride) % nodes_per_dim[xi_dim]])[0]
-
-    ele_nodes = _element_node_lists(self)
-    return valid_elements, np.unique(ele_nodes[np.ix_(valid_elements, on_face)])
+    joined = set(self.hanging) | set(self.hanging.values())
+    valid_elements = np.array([e for e in np.flatnonzero(self._topo_lookup[:, xi_dim, bound_val] == -1)
+                               if (e, xi_dim, bound_val) not in joined], dtype=int)
+    support = _face_support(self)
+    dofs = [d for e in valid_elements for d in support[(int(e), xi_dim, bound_val)]]
+    return valid_elements, np.unique(self.dof_node[np.array(dofs, dtype=int)])
 
 
-def get_faces(self, rounding_res = 5) -> list[tuple[int]]:
+def get_faces(self) -> list[tuple[int]]:
     """
     Returns all external faces of the current mesh.
     Faces are indicated as tuples (elem_id, dim, {0,1}).
-    By definition, A manifold is a face, indicated as (elem_id, -1, -1).
-    Faces are determined by spatial hashing of the face center i.e (0.5,0.5, {0,1})
 
-    :param rounding_res:
-        Decimal places the face centres are rounded to before hashing, so two
-        faces that meet are recognised as the same point.  Only used on the
-        first call; afterwards the cached :attr:`faces` is returned.
+    A face is external when no second element is shaped by the parameters that
+    shape it -- :func:`_explore_topology` works them out when the mesh is
+    generated, and this hands that list over.  A 2-D mesh is all surface and
+    has none.
 
     :returns:
         One tuple per external face.
     """
-    if self.faces is not None:
-        return self.faces
-
-    hash_space = {}
-
-    elem_eval = np.array([
-        [0, 0.5, 0.5], [1, 0.5, 0.5],
-        [0.5, 0, 0.5], [0.5, 1, 0.5],
-        [0.5, 0.5, 0], [0.5, 0.5, 1],
-    ])
-    tzip = ((0,0), (0,1), (1, 0), (1,1), (2, 0), (2, 1))
-    faces = []
-    for ide, element in enumerate(self.elements):
-        if element.ndim == 2:
-            faces.append((ide, -1, -1))
-            continue
-
-        pts = self.evaluate_embeddings(np.array([ide]), xis=elem_eval)
-        for pt, tested in zip(pts, tzip):
-            tp = tuple(np.round(np.asarray(pt), rounding_res).tolist())
-            space = hash_space.setdefault(tp, [])
-            space.append((ide,) + tested)
-
-    calc_face = faces + [k[0] for k in hash_space.values() if len(k) == 1]
-    # self.shared_boundaries = [k[0] for k in hash_space.values() if len(k) > 1]
-    self.faces = calc_face
     return self.faces
 
 
@@ -415,6 +565,66 @@ def _clean_pts(self):
     self.generate_mesh()
 
 
+def _colour_ranks(colour_of, num_colours):
+    """Where each parameter sits within its own colour, and the way back.
+
+    The index pass of a coloured Jacobian is decoded by division, so its seed
+    weights set how sharp the recovered integer is.  Weighting by a global
+    parameter index costs precision that weighting by the parameter's rank
+    within its colour does not, and the rank identifies it just as well once
+    the colour is known -- which it is, because the colour is the row.
+
+    :param colour_of:
+        The colour of each parameter, indexed by parameter.
+    :param num_colours:
+        How many colours the mesh needed.
+
+    :returns:
+        ``(rank, members)`` -- every parameter's rank, and a
+        ``(num_colours, widest colour)`` table giving the parameter holding
+        each rank, padded with -1.
+    """
+    order = np.argsort(colour_of, kind="stable")
+    widths = np.bincount(colour_of, minlength=num_colours)
+    ranks_sorted = np.arange(colour_of.size) - np.repeat(np.cumsum(widths) - widths, widths)
+
+    rank = np.empty(colour_of.size, dtype=int)
+    rank[order] = ranks_sorted
+
+    members = np.full((num_colours, max(widths.max(), 1)), -1, dtype=int)
+    members[colour_of[order], ranks_sorted] = order
+    return rank, members
+
+
+def _greedy_colour_largest_first(adj_matrix):
+    """Greedily colour a parameter adjacency graph, highest degree first.
+
+    ``networkx.coloring.greedy_color`` gives an equivalent answer, but building
+    the graph object it wants costs an order of magnitude more than colouring
+    it does.  Walking the CSR rows directly skips that.
+
+    :param adj_matrix:
+        Symmetric ``csr_array`` with the self-loops already removed; an entry
+        means the two parameters meet in some element.
+
+    :returns:
+        The colour of each parameter, as an integer array.
+    """
+    indptr, indices = adj_matrix.indptr, adj_matrix.indices
+    colours = np.full(adj_matrix.shape[0], -1, dtype=int)
+
+    for node in np.argsort(-np.diff(indptr), kind="stable"):
+        used = colours[indices[indptr[node]:indptr[node + 1]]]
+        used = used[used >= 0]
+        #the smallest colour no neighbour has taken; only the first
+        #len(used) + 1 can be free, so nothing beyond that need be considered
+        free = np.ones(used.size + 1, dtype=bool)
+        free[used[used <= used.size]] = False
+        colours[node] = np.argmax(free)
+
+    return colours
+
+
 def get_colouring_dict(self, fields_seperable=False, seed_matrix=False):
     """
     Returns a colouring dict which describes which mesh parameters will never effect the same output variable.
@@ -430,37 +640,46 @@ def get_colouring_dict(self, fields_seperable=False, seed_matrix=False):
 
     :returns:
         The colouring as ``{parameter index: colour}``, or, with
-        *seed_matrix*, a tuple of that dict, a unit-valued seed matrix and an
-        index-weighted one -- both ``BCOO`` of shape
-        ``(n_parameters, n_colours)``.
+        *seed_matrix*, a tuple of that dict, a unit-valued seed matrix and one
+        weighted by each parameter's rank within its colour -- both ``BCOO``
+        of shape ``(n_parameters, n_colours)``.  :func:`_colour_ranks` turns
+        those ranks back into parameters.
     """
-    from sparsejac.sparsejac import _greedy_color, _input_connectivity_from_sparsity
-    from jax.experimental.sparse import BCOO
-    import scipy
+    import scipy.sparse
 
     sf = self.fdim if fields_seperable else 1
 
+    # One row per element, or per field component of an element when separable,
+    # holding the optimisable parameters that row can reach: every component
+    # of every DOF its map draws on, or only that row's component.  Fixed
+    # parameters map to -1 and drop out.
+    n_e = len(self.elements)
+    element, dof = np.nonzero(np.asarray(self.ele_weights).reshape(n_e, -1))
+    dof = np.asarray(self.ele_map).reshape(n_e, -1)[element, dof]
+    component = np.arange(self.fdim)
+    rows = element[:, None] * sf + component % sf
+    params = dof[:, None] * self.fdim + component
 
-    graph_struct = np.zeros((len(self.elements) * sf, len(self.true_param_array)))
-    for ide, emap in enumerate(self.ele_map):
-        for i in range(sf):
-            graph_struct[ide * sf + i, emap.astype(int)[i::sf]] = 1
-    graph_struct = graph_struct[:, self.optimisable_param_bool] #remove non-optimisable params
-    jax_sparse = BCOO.fromdense(graph_struct)
+    optimisable = np.asarray(self.optimisable_param_bool)
+    position = np.full(len(self.true_param_array), -1)
+    position[optimisable] = np.arange(optimisable.sum())
 
-    graph_struct = scipy.sparse.csr_array(
-                (jax_sparse.data, (jax_sparse.indices[:, 0], jax_sparse.indices[:, 1])),
-                shape=jax_sparse.shape,
-                )
+    n_rows = n_e * sf
+    columns = position[params].ravel()
+    rows = rows.ravel()[columns >= 0]
+    columns = columns[columns >= 0]
 
-    jacobian = graph_struct #csr_array(graph_struct)
-    adj_matrix = (jacobian.T @ jacobian).tocsr()
+    incidence = scipy.sparse.csr_array(
+        (np.ones(columns.size), (rows, columns)),
+        shape=(n_rows, int(optimisable.sum())),
+    )
+    adj_matrix = (incidence.T @ incidence).tocsr()
     adj_matrix.setdiag(0) # Remove self-loops for coloring
     adj_matrix.eliminate_zeros()
 
-    G = nx.from_scipy_sparse_array(adj_matrix)
-    colouring_dict = nx.coloring.greedy_color(G, strategy="largest_first")
-    num_colours = max(colouring_dict.values()) + 1
+    colouring = _greedy_colour_largest_first(adj_matrix)
+    colouring_dict = {int(node): int(colour) for node, colour in enumerate(colouring)}
+    num_colours = int(colouring.max()) + 1
 
     if not seed_matrix:
         return colouring_dict
@@ -478,8 +697,14 @@ def get_colouring_dict(self, fields_seperable=False, seed_matrix=False):
         (data_vals, indices), shape=(num_vars, num_colours)
     )
 
-    # 2. Index-Weighted Seed Matrix (S2) - Data is the node indices
-    data_idxs = jnp.array(nodes, dtype=jnp.float32)
+    # 2. Rank-Weighted Seed Matrix (S2) - Data is the rank within the colour,
+    # which is smaller than the parameter index by a factor of the colour
+    # count, and so is recovered by the decode's division far more sharply.
+    colour_of = np.empty(num_vars, dtype=int)
+    colour_of[nodes] = colours
+    rank, _ = _colour_ranks(colour_of, num_colours)
+
+    data_idxs = jnp.array(rank[nodes], dtype=jnp.float32)
     seed_matrix_idxs = jax.experimental.sparse.BCOO(
         (data_idxs, indices), shape=(num_vars, num_colours)
     )

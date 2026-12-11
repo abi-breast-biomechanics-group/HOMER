@@ -129,7 +129,7 @@ def test_hermite_basis_without_nodal_derivatives_is_rejected():
 
 
 def test_collapsed_element_maps_several_corners_onto_one_node():
-    """A degenerate hexahedron: four local slots share a single node.
+    """A degenerate hexahedron: four local DOFs share a single node.
 
     ``create_collapsed_mesh_H3H3H3_test.py`` drew this and asked whether it
     looked collapsed.  It is collapsed exactly when those corners evaluate to
@@ -149,6 +149,72 @@ def test_collapsed_element_maps_several_corners_onto_one_node():
     collapsed = np.isclose(corners, mesh.nodes[5].loc, atol=EXACT).all(-1)
     assert collapsed.sum() == 4
     assert mesh.get_volume() > 0
+
+
+############################################### parameter maps
+
+def scaled_dw_map(element, scale):
+    """Every ``dw`` local DOF scaled: a single-term map."""
+    return {(j, 'dw'): [(j, 'dw', scale)] for j in range(element.num_nodes)}
+
+
+def test_an_explicit_identity_map_is_the_default_map():
+    mesh = hermite_cube()
+    element = mesh.elements[0]
+    xis = np.random.default_rng(0).random((20, 3))
+    before = arr(mesh.evaluate_embeddings([0] * 20, xis))
+
+    element.param_map = scaled_dw_map(element, 1.0)
+    mesh.generate_mesh()
+
+    assert element.param_map == {}
+    np.testing.assert_array_equal(arr(mesh.evaluate_embeddings([0] * 20, xis)), before)
+
+
+def test_a_local_dof_the_map_does_not_give_is_its_own_nodes_field():
+    element = MeshElement(node_indexes=list(range(8)), basis_functions=(L1,) * 3,
+                          param_map={(0, 'loc'): [(1, 'loc', 0.5), (2, 'loc', 0.5)]})
+
+    assert element.terms((0, 'loc')) == [(1, 'loc', 0.5), (2, 'loc', 0.5)]
+    assert element.terms((3, 'loc')) == [(3, 'loc', 1.0)]
+
+
+@pytest.mark.parametrize("local_dof", [(8, 'loc'), (0, 'du')])
+def test_a_param_map_gives_only_local_dofs_the_element_has(local_dof):
+    with pytest.raises(ValueError, match="not among"):
+        MeshElement(node_indexes=list(range(8)), basis_functions=(L1,) * 3, param_map={local_dof: []})
+
+    element = MeshElement(node_indexes=list(range(8)), basis_functions=(L1,) * 3)
+    with pytest.raises(ValueError, match="not among"):
+        element.param_map = {local_dof: []}
+
+
+def test_a_local_dof_is_the_weighted_sum_of_its_terms():
+    """Corner 0 of a unit square drawn a third of the way from node 4 to node 5."""
+    locs = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [-1, -1, 0], [2, -1, 0]]
+    nodes = [MeshNode(loc=np.array(l, dtype=float)) for l in locs]
+    element = MeshElement(node_indexes=list(range(6)), basis_functions=(L1, L1),
+                          param_map={(0, 'loc'): [(4, 'loc', 2 / 3), (5, 'loc', 1 / 3)]})
+
+    mesh = Mesh(nodes=nodes, elements=element)
+
+    corner = arr(mesh.evaluate_embeddings(0, [[0.0, 0.0]]))[0]
+    np.testing.assert_allclose(corner, [0, -1, 0], atol=EXACT)
+    assert element.lattice_nodes == [None, 1, 2, 3]
+
+
+def test_the_fitting_weights_follow_the_map():
+    """W @ DOFs reproduces the evaluation once the map scales some local DOFs."""
+    mesh = hermite_cube()
+    mesh.elements[0].param_map = scaled_dw_map(mesh.elements[0], 0.5)
+    mesh.generate_mesh()
+    xis = np.random.default_rng(1).random((30, 3))
+    eles = np.zeros(30, dtype=int)
+
+    weights = arr(mesh.get_xi_weight_mat(eles, xis))
+    dofs = arr(mesh.true_param_array).reshape(-1, mesh.fdim)
+
+    np.testing.assert_allclose(weights @ dofs, arr(mesh.evaluate_embeddings_ele_xi_pair(eles, xis)), atol=1e-5)
 
 
 ############################################### quadrature
@@ -171,7 +237,7 @@ def test_gauss_quadrature_reproduces_the_volume_of_an_affine_element():
     quadrature = (np.abs(np.linalg.det(jac)) * arr(weights)).sum()
 
     assert quadrature == pytest.approx(1.0, abs=EXACT)
-    assert quadrature == pytest.approx(mesh.get_volume(), abs=EXACT)
+    assert quadrature == pytest.approx(float(mesh.get_volume()), abs=EXACT)
 
 
 def test_get_volume_is_exact_on_a_curved_element():
@@ -316,7 +382,7 @@ def test_drop_elements_removes_the_element_and_its_orphaned_nodes():
     from HOMER.geometry import cubeMNO
 
     mesh = cubeMNO([2, 2, 2], basis=[L1] * 3)
-    before_volume = mesh.get_volume()
+    before_volume = float(mesh.get_volume())
 
     mesh.drop_elements([0])
 
