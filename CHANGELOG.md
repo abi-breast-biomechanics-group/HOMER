@@ -2,7 +2,10 @@
 
 Notable changes to HOMER.
 
-## Unreleased
+## 1.0.0 - 2026-12-11
+
+Everything below is the first tagged release; HOMER carried a `0.2.2.x`
+version through its whole pre-release life.
 
 ### Added
 - `make_jac_for_mesh_func` takes parameters as a pytree -- a shape model's
@@ -52,6 +55,22 @@ Notable changes to HOMER.
   they draw is embedded as an interactive vtk.js scene, so every example on
   every page carries the picture it produces.  A broken example now fails
   `mkdocs build --strict`, which makes the docs a second test suite.
+- Predictable node numbering after `refine` and `rebase`, with `'lattice'`,
+  `'spatial'` and `'bandwidth'` strategies and a `reorder_nodes` argument on
+  both operations.
+- A custom JVP for `embed_points`, reusing the Jacobian the Newton solve
+  converged to, so the embedding can sit inside a differentiable pipeline.
+- `dim_mask` on `embed_points`, for embedding against a subset of field
+  dimensions.
+- Colouring utilities for sparse Jacobian evaluation.
+- `matrix_free_jacobian`, for fits whose Jacobian is too large to form or
+  too dense for a colouring: a `LinearOperator` over `jvp`/`vjp`, with the
+  column equilibration `least_squares(tr_solver='lsmr')` needs and cannot
+  compute for itself.
+- Fixed parameters are preserved through serialisation, refinement and
+  rebasing.
+- Reference pages for `embedding`, `utils`, the compatibility readers and the
+  internals; how-to guides for plotting and node indexing.
 
 ### Changed
 - `make_jac_for_mesh_func` keeps the columns it decoded between calls and
@@ -110,46 +129,6 @@ Notable changes to HOMER.
   source -- and leaves refinement unchanged, which reproduces its parent
   exactly either way.  Constraints with no value to carry across (derivatives,
   and `loc` on a control net) still take the value the fit gives them.
-
-### Fixed
-- Points just off a flat surface were seeded half the mesh away and lost --
-  29% of them, settling outside every element.  The coarse search scaled each
-  axis to the reference points' own box, which has no depth across a flat
-  surface; one of its two trees now codes against a cube instead.
-- The hexagonal surface lattice is built as line cells rather than as
-  two-point polygons.  VTK drew the degenerate polygons as edges anyway, so
-  desktop rendering is unchanged, but any exporter stricter than VTK -- vtk.js
-  in a browser among them -- discarded them and drew no lattice at all.
-- `plot_mesh`'s docstring gave `field_artist` as `(plotter, locs, values)`;
-  it is called with `(plotter, locs, values, field_xi)`.
-- `MeshNode.fix_parameter(values=...)` no longer truncates the value it pins
-  when the node's array is an integer one, as it is for any mesh whose
-  coordinates were stated as whole numbers.
-
-## 1.0.0 - 2026-09-12
-
-Everything below is the first tagged release; HOMER carried a `0.2.2.x`
-version through its whole pre-release life.
-
-### Added
-- Predictable node numbering after `refine` and `rebase`, with `'lattice'`,
-  `'spatial'` and `'bandwidth'` strategies and a `reorder_nodes` argument on
-  both operations.
-- A custom JVP for `embed_points`, reusing the Jacobian the Newton solve
-  converged to, so the embedding can sit inside a differentiable pipeline.
-- `dim_mask` on `embed_points`, for embedding against a subset of field
-  dimensions.
-- Colouring utilities for sparse Jacobian evaluation.
-- `matrix_free_jacobian`, for fits whose Jacobian is too large to form or
-  too dense for a colouring: a `LinearOperator` over `jvp`/`vjp`, with the
-  column equilibration `least_squares(tr_solver='lsmr')` needs and cannot
-  compute for itself.
-- Fixed parameters are preserved through serialisation, refinement and
-  rebasing.
-- Reference pages for `embedding`, `utils`, the compatibility readers and the
-  internals; how-to guides for plotting and node indexing.
-
-### Changed
 - `mesher.py` split into `HOMER.mesh`, a module per concern, with the old
   import path kept as a re-export shim.
 - Bases are singletons: interned by name, hashable, and equal across a
@@ -217,3 +196,18 @@ version through its whole pre-release life.
   `basis_definitions.py`.
 - `mesher.pyi`, alongside the `mesher.py` split; the generated stub now sits
   next to the class it describes, as `mesh/field.pyi`.
+
+### Fixed
+- Points just off a flat surface were seeded half the mesh away and lost --
+  29% of them, settling outside every element.  The coarse search scaled each
+  axis to the reference points' own box, which has no depth across a flat
+  surface; one of its two trees now codes against a cube instead.
+- The hexagonal surface lattice is built as line cells rather than as
+  two-point polygons.  VTK drew the degenerate polygons as edges anyway, so
+  desktop rendering is unchanged, but any exporter stricter than VTK -- vtk.js
+  in a browser among them -- discarded them and drew no lattice at all.
+- `plot_mesh`'s docstring gave `field_artist` as `(plotter, locs, values)`;
+  it is called with `(plotter, locs, values, field_xi)`.
+- `MeshNode.fix_parameter(values=...)` no longer truncates the value it pins
+  when the node's array is an integer one, as it is for any mesh whose
+  coordinates were stated as whole numbers.
