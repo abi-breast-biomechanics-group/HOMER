@@ -35,10 +35,8 @@ elem_ids, xis = mesh.embed_points(pts)
 
 ## Embedding onto a 2-D surface
 
-A volume mesh has somewhere to put an interior point; a surface mesh does not,
-so every point off the sheet keeps a residual.  That makes a 2-D manifold the
-clearer picture of what the solve is actually doing — it is a closest-point
-projection, and the answer it converges to is the foot of the perpendicular.
+A volume mesh has interior points that can be perfectly embedded but a surface mesh does not. 
+So for embedding onto a surface, we solve for the closest point that exists on the surface.
 
 ```python exec="true" source="above" session="embedding"
 from HOMER.examples import bulged_patch
@@ -56,9 +54,8 @@ cloud[:, 0] = 0.6
                                          iterations=20, verbose=3)
 ```
 
-The surface normal is the check that costs nothing here: a converged projection
-leaves a residual with no component along the surface, so the residual and the
-normal must be parallel.
+The surface normal can be used to check the accuracy of embedding.
+An accurate embedding has a residual parallel to the surface normal.
 
 ```python exec="true" source="above" session="embedding"
 def unit(v):
@@ -179,12 +176,8 @@ elem_ids, xis = mesh.embed_points(pts, dim_mask=per_point_mask)
 ```
 
 Masked components come back as exactly zero in both the residual and its
-Jacobian.  The mask is *static* — it states which residual components exist,
-so differentiating never produces a derivative with respect to it.  A row
-that masks out more dimensions than the mesh has parametric directions
-leaves the solve under-determined, and the derivative then takes the
-minimum-norm solution.
-
+Jacobian.  The mask is *static* — it states which residual components exist.
+For underdetermined rows, HOMER finds the minimum-norm solution.
 A non-trivial mask also switches the coarse search from the Morton Z-curve
 lookup to an exact one: a Z-curve code describes a whole coordinate vector,
 so it cannot express "these components only".

@@ -1,9 +1,7 @@
 # Basis Function Definitions
 
 Every field HOMER holds is a weighted sum of basis functions over an element's parametric coordinates, each of which runs over
-$\xi \in [0, 1]$.  `HOMER.basis_definitions` is where those functions are
-written down, and this guide draws them, so that what an element is doing
-between its nodes is visible rather than inferred.
+$\xi \in [0, 1]$.  
 
 The development follows Sir Peter Hunter and Andrew Pullan's
 [*FEM/BEM Notes*](https://auckland.figshare.com/articles/journal_contribution/FEM_BEM_Notes/5440000),
@@ -34,8 +32,7 @@ print(np.asarray(L1.fn(xi)))   # (n_pts, n_basis)
 ```
 
 `fn` takes the $\xi$ values and returns one column per weight, so the field is
-`phi @ params` and nothing more.  It is the same call for every basis on this
-page; only the number of columns changes.
+`phi @ params` and nothing more. 
 
 ---
 
@@ -63,10 +60,9 @@ fig.supxlabel('xi'); fig.supylabel('phi')
 plt.show()
 ```
 
-Two properties are visible in every panel.
-Firstly, $\phi_n$ is 1 at its own node and 0 at every other one. 
+For Lagrange bases, $\phi_n$ is 1 at its own node and 0 at every other one. 
 $\phi_a(\xi_b) = \delta_{ab}$, so the parameters *are* the field values at the nodes.
-This is what the `interpolatory` property denotes.
+Between these nodes, the values are interpolated, this is an`interpolatory` basis.
 
 ```python exec="true" source="above" session="basis-definitions"
 print(np.round(np.asarray(L3.fn(np.array(L3.node_locs))), 6))
@@ -79,9 +75,9 @@ print(L3.interpolatory)
 ## Cubic Hermite: value and slope
 
 `H3` carries two parameters at each of its two nodes: the field value, and its
-derivative with respect to $\xi$.  Four parameters means the basis functions
-are cubic, and they are chosen so that each one contributes to exactly one of
-those four quantities (§1.6, eq. 1.14):
+derivative with respect to $\xi$. 
+The basis functions are cubic, chosen so that each function contributes to exactly
+one of those four quantities (§1.6, eq. 1.14):
 
 ```python exec="true" source="above" session="basis-definitions"
 from HOMER import H3
@@ -117,14 +113,8 @@ print(np.round(np.asarray(H3.deriv[1](ends)), 6))  # slopes at the nodes
 ```
 
 Because that derivative is shared with the neighbouring element, the field is
-C¹ across the boundary rather than merely continuous — the reason `H3` is the
-default for geometry that has to stay smooth.
-
-The two value weights still sum to 1, and a translation leaves the derivative
-parameters untouched, so a moved element is undistorted here too.  What each
-node has to store
-follows from how many directions are Hermite, which is what `node_fields`
-describes and `used_node_fields` resolves for a given element:
+C¹ across the boundary rather than merely continuous, making `H3` meshes well suited to 
+smooth surfaces.
 
 ```python exec="true" source="above" session="basis-definitions"
 from HOMER import MeshElement
@@ -135,20 +125,19 @@ print(MeshElement(node_indexes=list(range(8)), basis_functions=H3**3).used_node_
 
 !!! note "Derivatives are with respect to xi, not arclength"
     The notes take one further step (§1.6, eq. 1.15): each nodal derivative is
-    scaled by an element scale factor, so that it is the *arclength*
+    scaled by an element "scale" factor, so that it is the *arclength*
     derivative that is shared between elements.  By default HOMER keeps the
     $\xi$-derivative itself — the same interpolation with every scale factor
-    taken as 1.  A scale factor is a single weighted term of an element's
-    [parameter map](../architecture.md#parameter-maps), so a model exported
-    with scale factors can be read in with them as they are.
+    taken as 1. An element's scale factors are represented by its parameter map
+    [parameter map](../architecture.md#parameter-maps).
 
 ---
 
 ## Cubic B-spline: parameters that are not nodal values
 
-`B3` is the odd one out.  Its four parameters per direction are control
-points, shared with the neighbouring elements rather than owned by this one,
-and the curve does not pass through them:
+`B3` is not an interpolating basis  Its four parameters per direction are control
+points. The control points are shared with the neighbouring elements, and the modelled
+curve does not have to pass through these control points.
 
 ```python exec="true" source="above" session="basis-definitions"
 from HOMER import B3
@@ -163,23 +152,18 @@ ax.set_title('B3'); ax.set_xlabel('xi'); ax.legend(fontsize=8)
 plt.show()
 ```
 
-No weight reaches 1, and at either end three of the four are still in play —
-the element starts at $(P_0 + 4P_1 + P_2)/6$, a blend of three control points
+No weight reaches 1, and at either end three of the four have non-zero weights.
+The element starts at $(P_0 + 4P_1 + P_2)/6$, a blend of the non-zero control points
 rather than a point on the net:
 
 ```python exec="true" source="above" session="basis-definitions"
 print(np.round(np.asarray(B3.fn(np.array([0., 1.]))), 4))
 ```
 
-That overlap is what buys C² continuity, and the `node_locs` of `-1, 0, 1, 2`
-say the same thing from the element's side: its support reaches one control
-point back and two forward, and those are shared with the elements on either
-side.  The sum is still 1, so the geometry still follows the control net
-rigidly.
-
-`interpolatory=False` is the flag the rest of HOMER reads: refinement and
-`rebase` use it to decide whether a fixed nodal value may be carried across
-verbatim.  See [Basis conversion](rebase.md).
+That overlap is makes a B-spline C² continuituous.
+This different behaviour is carried on the flag `interpolatory=False`.
+Refinement and `rebase` use it to decide whether a fixed nodal value may be carried 
+across rebasing and refinement.  See [Basis conversion](rebase.md).
 
 ---
 
@@ -202,10 +186,9 @@ print(gauss_xi.shape, gauss_w.sum())
 27 points across the element, with weights summing to the volume of the unit
 $\xi$-cube they cover.
 
-The Sobolev smoothing term used when fitting is one such integral already
-assembled — `evaluate_sobolev` weights every mixed derivative of the element
-at those Gauss points — and is described under
-[Mesh fitting](fitting.md).
+The Sobolev smoothing term used when fitting is an example of this integral.
+`evaluate_sobolev` weights every mixed derivative of the element at those Gauss points.
+It is further described in [Mesh fitting](fitting.md).
 
 ---
 
@@ -242,9 +225,9 @@ element parameters is the product of the 1-D counts: 4 for `L1**2`, 8 for
 
 ### How the product is indexed
 
-An element does not store that surface; it stores which pair of 1-D weights
-each of its parameters multiplies.  That is `BasisProductInds`, and the
-evaluation is `N2_weights` — one multiply per pair:
+An element does not store the surface or volume it defines.
+It defines which pair of 1-D weights each of its local parameters multiplies.
+The pairs are stored as `BasisProductInds`, and the evaluation calls `N2_weights`:
 
 ```python exec="true" source="above" session="basis-definitions"
 from HOMER.basis_definitions import N2_weights
@@ -259,9 +242,8 @@ print([float(w0[0, a] * w1[0, b]) for a, b in element.BasisProductInds])
 ```
 
 The pairs are ordered to match the parameter vector, which runs node by node
-with each node's derivative fields in a fixed order.  For `H3**2` that
-ordering is legible in the indices themselves — the first four pairs are node
-0's value, `du`, `dv` and `dudv`, built from `x0`/`dx0` in each direction:
+with each node's derivative fields in a fixed order. 
+For `H3**2` the first four pairs are node 0's value, `du`, `dv` and `dudv`.
 
 ```python exec="true" source="above" session="basis-definitions"
 print(MeshElement(node_indexes=[0, 1, 2, 3], basis_functions=H3**2).BasisProductInds[:4])
@@ -269,7 +251,7 @@ print(MeshElement(node_indexes=[0, 1, 2, 3], basis_functions=H3**2).BasisProduct
 
 [Node indexing](node-indexing.md) covers that ordering from the mesh side.
 
-### The algebra is the product
+### The algebra is the outer product of the polynomials
 
 Which is why the directions of an element are combined with `*`:
 
@@ -279,10 +261,9 @@ print(H3 * L1)      # Hermite in xi_0, linear in xi_1
 print(H3**3)        # tricubic Hermite; ** is the tensor power
 ```
 
-`H3 * L1` is not a pointwise product of two functions — it is the statement
-that the element takes the outer product of a Hermite direction with a linear
-one, in that order.  The result is a `BasisGroup`, and
-[Mixed basis functions](mixed-basis.md) is the guide to using them.
+`H3 * L1`is the statement that the element takes the outer product of a Hermite direction with a linear
+one, in that order.  The result is a `BasisGroup`, with further details in
+[Mixed basis functions](mixed-basis.md).
 
 ---
 

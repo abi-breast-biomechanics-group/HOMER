@@ -74,8 +74,7 @@ s.show()
 
 Parameters fixed with `MeshNode.fix_parameter()` are held at their current
 values.  They are a known contribution to the targets, so the solve moves them
-to the right-hand side and fits only the free columns -- the constrained
-minimiser, not an unconstrained fit that overwrites the constraint afterwards:
+to the right-hand side and fits only the free columns.
 
 ```python exec="true" source="above" session="fitting"
 mesh.nodes[0].fix_parameter('loc')          # this corner stays where it is
@@ -85,9 +84,7 @@ mesh.generate_mesh()
 mesh.linear_fit(target_pts, weight_mat=W)
 ```
 
-A held parameter comes back bit-for-bit, and every other parameter is the best
-it can be given it.  Fixing also makes the system *smaller*, so it needs fewer
-points, not more.
+Fixing also makes the system *smaller*, so it will get ever so slightly faster.
 
 !!! note "Fixing is per component"
     `fix_parameter('loc', inds=[2])` pins only *z*, so the free set can differ
@@ -207,7 +204,7 @@ will actually work.
 
 ### Recovering the pattern from the topology
 
-A mesh already knows its sparsity pattern -- it is the element-to-node map (see
+A mesh already knows its sparsity pattern from the element-to-node map (see
 [Topology mapping](topology.md)).  `get_colouring_dict` turns that into a
 colouring, grouping parameters that can never influence the same output:
 
@@ -223,8 +220,7 @@ colours, seed_values, seed_indices = coloured.get_colouring_dict(
 n_colours = max(colours.values()) + 1
 print(f"{n_colours} colours over {len(colours)} parameters")
 ```
-Drawn on the mesh it is the pattern you would guess: a trilinear node's
-parameters reach the eight elements around it, so the colouring is the
+Typically, the colouring is the
 eight-way checkerboard that lets every node be perturbed alongside its
 next-but-one neighbours.  
 
@@ -241,17 +237,13 @@ Jacobian determinant) and needs markedly fewer colours.  The seed matrices are
 there and `seed_ranks` holds the parameter's position within its own colour.
 
 One `jvp` per colour then compresses the whole Jacobian, because at most one
-parameter of a given colour reaches any given row.  `J @ seed_values` gives the
-nonzero values and `J @ seed_ranks` the same entries weighted by that position,
-so dividing one by the other says which parameter of the colour each value came
-from -- and the colour is the row, so that names the column.  The weight is a
-rank rather than a parameter index because the decode recovers it by dividing:
-ranks run to the size of one colour instead of to the parameter count, which is
-what keeps the quotient sharp enough to round correctly in float32.
+parameter of a given colour reaches any given row. 
+The weight is compressed by rank, which allows on the order of up to 2M parameters
+to be compressed to 216 colours. 
 `n_colours` evaluations recover a pattern that probing would have charged
 `n_parameters` for.
 
-`make_jac_for_mesh_func` is that loop, wrapped:
+`make_jac_for_mesh_func` wraps this:
 
 ```python exec="true" source="above" session="fitting"
 from HOMER import make_jac_for_mesh_func
@@ -273,24 +265,27 @@ conversion.
 
 ### Keeping the pattern between calls
 
-The second pass -- the one that says which column each value belongs to -- is
-only needed when the pattern moves, so the decoded columns are kept between
-calls.  They are trusted only while they agree with one more `jvp`, taken along
-a fixed random direction on every call: a moved pattern misses it by the size
-of whatever it misplaced, and is decoded afresh.  A pattern that holds still
-costs one pass a call; one that moves stays right.
+The second pass to decode sparsity is only needed when the sparsity changes.
+Decoded columns are kept between calls.  
+They are tested by comparing to a `jvp`, taken along
+a fixed random direction on every call.
+A changed sparsity pattern will disagree, and trigger a new decode.
 
-That is what a data-to-model term needs.  A residual built on `embed_points`
-re-embeds its data as the mesh deforms, so a point can land in a different
-element from one iteration to the next; the colouring stays valid, as each
-point draws on one element at a time, and the probe notices the move.
+This sparsity decoding is primarily to support data-to-model residuals. 
+A residual built on `embed_points` re-embeds its data as the mesh deforms, so a point can land in a different
+element from one iteration to the next. 
+While the colouring stays valid, as each
+point draws on one element at a time, the sparsity pattern could change as a result.
 
-Differentiate such a residual with `derivative='gauss_newton'`.  It is the
-derivative a least-squares solver wants -- the exact gradient, without the
-curvature terms only a sensitivity needs -- and its Jacobian costs a quarter of
-the exact one: 3.9 s for 100k points just off the surface of a 512-element
-tricubic mesh, against 15 s exact and 0.9 s with the points held
-(`derivative='fixed'`).
+### Different derivatives for embedding costs.
+
+There are a range of ways to approximate the derivative of embedding costs.
+Each method has a speed and accuracy trade off.
+The exact derivative takes 15s for 100k points, but a Gauss-Newton approximation
+can be used to approximate the result a quarter of the evaluation time.
+A 'fixed' approximation is also available, take 1 s. However, the tradeoff between 
+faster convergence due to better approximation accuracy and faster iteration is problem
+dependant.
 
 ```python exec="true" source="above" session="fitting"
 points = np.asarray(target_pts)
@@ -303,19 +298,13 @@ _, jac_fn = make_jac_for_mesh_func(mesh, residual)
 print(jac_fn(params).shape)
 ```
 
-The same check settles `fields_seperable`, which by default the maker works
-out for itself: it tries the separable colouring first, keeps it if the probe
-agrees, and otherwise takes the coupled one.  An evaluation at fixed points is
-separable; a residual on `embed_points` is not, unless its points are held with
-`derivative='fixed'`.  A residual that no colouring can carry -- an entry
-drawing on more than one element -- is refused with a `ValueError` rather than
-returned wrong.
+### Function reuse.
 
-A residual whose data changes between solves -- a tracker stepping through
-frames, a correspondence refound each iteration -- takes that data as keyword
-arguments, and the maker forwards them to it behind the parameter vector.  That
-is the route `least_squares(..., kwargs=...)` already uses, so one dict feeds
-the residual and its Jacobian alike:
+JAX is jit compiled, which means that some startup cost is paid each time a script is run.
+While this is mitigated with caching, recompiling functions should still be avoided.
+Functions with data-dependent cost functions can have these dependencies passed through via 
+keyword arguments.
+
 
 ```python
 fun, jac_fn = make_jac_for_mesh_func(mesh, residual)
@@ -324,8 +313,6 @@ result = least_squares(fun, p_start, jac=jac_fn,
                        kwargs={'weights': visibility[frame]})
 ```
 
-Data that zeroes some entries on one call costs them nothing later: when they
-come back, the probe sees them and the pattern is decoded again.
 
 ### Several blocks of parameters
 
@@ -352,16 +339,15 @@ print(jac_fn(x0).shape)        # (n_residuals, n_parameters + 5)
 ```
 
 A solver works on one flat vector, so the residual and Jacobian take the
-parameters ravelled -- `x0` above -- and unravel them for the function;
+parameters ravelled - `x0` above - and unravel them for the function;
 `init_estimate` gives them the tree's structure, and `unravel(result.x)` reads
 the solution back.  Each leaf is a block of columns in that ravelled order, and
 each mesh settles its own colouring, separable or not.
 
-A cohort fitted on one template -- subjects, or time frames -- is a batch.  With
+A cohort fitted on one template - subjects or time frames - is a batch.  With
 `batched=True` the function describes one item, the parameters and keyword
 arguments carry a leading batch axis, and the Jacobian comes back block
-diagonal.  The items are differentiated side by side with the same tangents, so
-whatever does not depend on an item's own values is done once for the batch:
+diagonal. This minimises recomputation accross the batch.
 
 ```python exec="true" source="above" session="fitting"
 def subject_residual(params, offset):
@@ -373,22 +359,20 @@ fun, jac_fn = make_jac_for_mesh_func(mesh, subject_residual, batched=True, init_
 print(fun(cohort.ravel(), offset=offsets).shape, jac_fn(cohort.ravel(), offset=offsets).shape)
 ```
 
-A leaf whose parameters are not a mesh's own -- a reparameterisation that ties
-some parameters together, say -- takes its colouring as an integer array, one
+A leaf whose parameters are not a mesh's own, e.g a PCA-derived dimensionality reduction, takes its colouring as an integer array, one
 colour per parameter.  Two parameters may share a colour if no residual entry
-ever reaches both.  The probe checks a given colouring as it checks a mesh's,
-and a colouring too coarse for the function raises.
+ever reaches both. 
 
 ### Several blocks of rows
 
-A fit's residual is usually several terms side by side -- a data term, an
-embedding term, a smoothness prior -- and they need not behave alike.  One
-couples a mesh's field components and another does not; one's pattern moves as
-data changes element and another's is fixed.  Return the terms as a pytree and
-each leaf becomes a block of rows, differentiated on its own: its own colouring
-is tried, and its own pattern kept, so a term that couples the components does
-not force the coupled colouring on the rest, and a moving pattern does not
-unsettle a fixed one.
+A fit's residual is usually several terms side by side: a data term, an
+embedding term, and a smoothness prior. These terms don't have the same behaviour. 
+One couples a mesh's field components and another does not; one's pattern moves as
+data changes element and another's is fixed. 
+
+Return the terms as a pytree and each leaf becomes a block of rows, individually differentiated.
+This means that term that couples the components does not force the coupled colouring on the rest, 
+and a moving pattern does not unsettle a fixed one.
 
 ```python exec="true" source="above" session="fitting"
 def terms(params):
@@ -399,10 +383,6 @@ fun, jac_fn = make_jac_for_mesh_func(mesh, terms)
 print(fun(params).shape, jac_fn(params).shape)
 ```
 
-The residual comes back ravelled -- `ravel_pytree` of the output, batched or
-not -- which is the order the Jacobian's rows are in, so the pair goes to the
-solver as it is.  A colour-array leaf can offer a choice the same way a mesh does: a 2-D
-array, one candidate colouring per row, tried in order for each block.
 
 ### Fits too large to hold a Jacobian
 

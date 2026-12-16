@@ -70,9 +70,8 @@ measure — does.
 
 ## Converting a 2-D manifold mesh
 
-The same workflow applies to 2-D surface meshes, and on a multi-element one it
-buys continuity as well as order: the bilinear seed is faceted, and the
-Hermite nodes carry one tangent each, so the creases between elements cannot
+The same workflow applies to 2-D surface meshes, and on a multi-element one it will also increase continuity.
+As the bilinear seed is faceted the single tangent of the Hermite nodes cannot represent the discontinous derivatives of the L1 mesh.
 survive the conversion.
 
 ```python exec="true" source="above" session="rebase"

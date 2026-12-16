@@ -70,7 +70,7 @@ and spheres at the same location are unreadable, so setting both warns.
 mesh.plot(labels=True, elem_labels=True, mesh_opacity=0.25)
 ```
 
-!!! note "Labelled scenes are pictures, not scenes"
+!!! note "Labelled scenes are pictures, not scenes, in the documentation"
     The label above is a still image rather than one of this site's turnable
     scenes.  Labels are drawn by a 2-D text actor that has to be re-placed
     every time the camera moves, and the web rasteriser these pages use for
