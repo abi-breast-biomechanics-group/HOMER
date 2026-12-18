@@ -2,6 +2,13 @@
 
 Notable changes to HOMER.
 
+## 1.0.1 - 2026-12-16
+
+### Documentation
+- New how-to guide on parameter maps.
+- Revised the how-to guides on basis definitions, embedding, fitting,
+  plotting, rebasing and refinement.
+
 ## 1.0.0 - 2026-12-11
 
 Everything below is the first tagged release; HOMER carried a `0.2.2.x`

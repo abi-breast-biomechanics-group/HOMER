@@ -43,13 +43,8 @@ graded.plot()
 
 For boundaries that are not evenly spaced, pass `by_xi_refinement` instead: one
 array of xi breakpoints per direction, each running from 0 to 1.
-
-A Hermite node between two children of different widths carries one
-derivative, but each child needs it scaled by its own width.  Each child's
-[parameter map](../architecture.md#parameter-maps) does that scaling, so an
-uneven refinement of `H3` is as exact as an even one, and an even one writes no
-maps at all.  `B3` is the exception: an uneven split makes its knot vector
-non-uniform, which no scaling recovers.
+`B3` cannot be heterogenously refined. An uneven split makes its knot vector
+non-uniform.
 
 ```python exec="true" source="above" session="refinement"
 # thin layers at both ends of w, and a coarse split in u
@@ -88,9 +83,10 @@ local.plot()
 The refined mesh carries the *truncated hierarchical* (THB) space of its
 basis.  Each level of refinement has its own functions; a function is a DOF
 where its support is refined to its level and no further, and a coarse function
-gives way exactly where the finer ones take over, so the functions still sum to
-one.  The children reproduce their parents exactly, so there is no fit, and the
-field is as smooth across a change of level as anywhere else.
+gives way exactly where the finer ones take over.
+In total, all functions still sum to one. 
+The refined children reproduce their parents exactly, so there is no fit and the
+field is always smooth.
 
 For a nodal basis that leaves the points a child would put on a face shared
 with a coarser element *hanging*: they get no node, and their
@@ -102,7 +98,7 @@ gives those hanging points nodes again.
 `B3` is refined the same way.  Its nodes are control points, the coefficients of
 functions rather than values at points, so one can go: once refinement covers
 a coarse function's whole support it is retired, and its node with it.  The
-control points keep their meaning -- the net still moves the surface rigidly.
+control points keep their meaning -the net still moves the surface rigidly.
 
 ```python exec="true" source="above" session="refinement"
 from HOMER import B3
@@ -114,8 +110,9 @@ print(f"{len(net.elements)} elements, {len(net.nodes)} control points")
 net.plot()
 ```
 
-Refinement is kept admissible: an element is refined together with every
+Refinement is kept admissible. This means that an element is refined together with every
 coarser element its functions reach, so at most two levels act on any element.
+In practise, this means that refining a node will also refine the adjacent neighbours.
 For a basis whose functions reach one cell -- every nodal one -- that is a 2:1
 balance across faces, edges and corners; `B3` reaches three cells, so its
 refinement spreads further.  `refine_elements` returns the indices of every

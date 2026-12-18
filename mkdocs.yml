@@ -42,6 +42,7 @@ nav:
     - Basis function definitions: how-to/basis-definitions.md
     - Mixed basis functions: how-to/mixed-basis.md
     - Mesh refinement: how-to/refinement.md
+    - Parameter maps: how-to/parameter-maps.md
     - Basis conversion (rebase): how-to/rebase.md
     - Embedding points: how-to/embedding.md
     - Mesh fitting / optimisation: how-to/fitting.md
